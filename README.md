@@ -1,71 +1,78 @@
-## **Package description**
+## **Software description**
 ---
 
-`jaxpsmc` implements a Sequential Monte Carlo sampler in JAX for Bayesian posterior approximation and marginal-likelihood estimation. The implementation follows the standard SMC construction: it represents the target distribution by a set of weighted particles, introduces a sequence of intermediate distributions between prior and posterior, and applies reweighting, resampling, and mutation to control weight degeneracy while transporting the particle population toward the posterior.
+[jaxpsmc](https://github.com/jaxpsmc/jaxpsmc) is an open-source software package for Bayesian inference with **preconditioned Crank–Nicolson Sequential Monte Carlo** in [JAX](https://github.com/jax-ml/jax). Given prior and likelihood, it produces weighted posterior samples and an estimate of the Bayesian evidence. It retains particles from earlier sampling stages so they can continue contributing to inference as the population moves from prior to posterior.
 
-The sampler evolves particles along a temperature-annealed sequence of intermediate distributions, beginning at the prior and ending at the posterior. This allows the sampler to explore effectively difficult targets, especially when the posterior is multimodal. At small $\beta$, the likelihood is flattened and the particles explore a broader approximation to the posterior geometry; as $\beta$ increases, the distribution contracts toward the true posterior. The sampler is intended for nonlinear geometry, bounded coordinates, periodic or reflective parameters, and posteriors with well-separated modes.
-
-At the algorithmic level, `jaxpsmc` consists of the following components.
-
-1. **Reweighting:** at a proposed inverse temperature $\beta_t$, the algorithm updates particle weights using the likelihood increment, evaluates either the effective sample size or the unique sample size, and then selects the next temperature by bisection so that the chosen degeneracy criterion remains close to a target. This makes the annealing steps data-adaptive.
-
-2. **Resampling:** after reweighting, the weighted particle set is resampled using either multinomial or systematic resampling. This prevents the approximation from collapsing onto a small number of particles with large weight. 
-
-3. **Mutation:** the current implementation mutates the active particles using a t-preconditioned Crank-Nicolson kernel in latent space. This is the stage at which local exploration occurs. It is also the stage at which preconditioning takes place: if the target can be mapped to a space with less correlated structure, even a simple local proposal can become substantially more effective. Integrating a normalizing flow for preconditioning is still work in progress, and the current implementation uses an identity flow.
+The implementation is based on a Sequential Monte Carlo construction: it represents the target distribution by a set of weighted particles, introduces a sequence of intermediate distributions between prior and posterior, and applies reweighting, resampling, and mutation to control weight degeneracy while transporting the particle population toward the posterior.
 
 
+## How the sampler works
 
-## **Examples**
----
+For parameters $x$, prior density $p(x)$, and likelihood $L(x)$, the sampler follows a sequence of **tempered distributions**
 
-At present moment there are two reproducible examples: numerical experiments and gravitational-wave validation. To see the experiments set-up and results please visit [jaxpsmc-sampling_examples](https://github.com/jaxpsmc/jaxpsmc-sampling_examples)
+$$
+\pi_\beta(x) = \frac{p(x)L(x)^\beta}{Z_\beta},
+\qquad 0 \leq \beta \leq 1.
+$$
+
+At $\beta=0$, the target is the prior. At $\beta=1$, the target is the posterior and $Z_1$ is the Bayesian evidence. At intermediate temperatures, the likelihood has less influence than it does in the posterior. This gives particles an opportunity to explore multiple regions before their relative posterior masses become decisive.
+
+Each SMC stage has three operations.
+
+1. **Reweighting.** Sampler evaluates how well the stored particles represent a candidate temperature. Persistent importance weights account for the mixture of previously sampled temperatures and their estimated normalizing constants. The sampler uses an effective sample size (ESS) or unique sample size (USS) criterion to choose the next temperature, using bisection when an intermediate step is needed.
+2. **Resampling.** Multinomial or systematic resampling draws an active population from the weighted particles. Particles with larger weights are more likely to be selected, and a particle may be selected more than once.
+3. **Mutation.** Markov chain Monte Carlo moves update the active particles at the new temperature. The mutation kernel determines how proposals are generated. A Metropolis–Hastings acceptance rule accounts for the tempered target, the proposal geometry, and any change of coordinates.
+
+## Persistent and truncated persistent sampling
+
+The **particle history** contains populations recorded at earlier stages. The **active population** consists of the particles moved by the mutation kernel at the current stage. The sampling mode determines which historical particles contribute to fitting the proposal geometry and resampling the next active population.
+
+| Sampling mode | Use of particle history |
+|---|---|
+| `persistent` | reweights the full valid history at the new temperature. Particles from any recorded stage can contribute according to their current importance weights. |
+| `truncated_persistent` | reweights the history, trims low-weight entries using an ESS-based criterion, and retains up to `keep_max` of the highest-weight entries. It renormalizes their weights before geometry fitting and resampling. |
+
+Truncation bounds the number of particles used **after reweighting**. Selection depends on current importance weight, so a particle generated early in the run can remain influential at later temperatures.
+
+## Mutation kernels
+
+`jaxpsmc` provides three preconditioned Crank–Nicolson (pCN) mutation kernels. Their main difference is how they identify the directions and scales along which particles should move.
+
+| Kernel | Proposal geometry |
+|---|---|
+| `pcn` | fits a multivariate Student-$t$ reference to the weighted particles in proposal coordinates. Center, covariance, and degrees of freedom define a heavy-tailed reference for correlated proposals. |
+| `li_pcn` | Diagonalizes the weighted empirical covariance and selects the directions with the largest variances. The kernel can use different proposal scales in that subspace and its complement. It requires no likelihood derivatives. |
+| `dili_pcn` | Constructs a likelihood-informed subspace from a weighted average of local likelihood-curvature matrices. It estimates particle variability within that subspace and applies a separate pCN move in the complement. |
+
+The difference between `li_pcn` and `dili_pcn`: direction with large particle variance may be weakly constrained by the data, but direction with strong likelihood curvature may have small posterior variance. The empirical kernel identifies directions from **particle spread**, while the DILI kernel uses **likelihood curvature** to select its subspace.
+
+## Delayed acceptance
+
+Delayed acceptance uses a surrogate likelihood to construct a two-stage acceptance decision. The first stage tests a proposal using a surrogate log acceptance ratio. In the conservative implementation, this ratio is clipped to limit the influence of the surrogate. The second stage corrects for the difference between the full log acceptance ratio and the first-stage ratio. A proposal must pass both stages.
+
+Difference is important when the likelihood is expensive. A two-stage decision can save full likelihood evaluations. 
+
+## Normalizing-flow preconditioning
+
+A normalizing flow is an invertible transformation that gives the mutation kernel a different coordinate system. The sampler maps particles into those coordinates, proposes a move, and maps the proposal back. The acceptance calculation includes the corresponding Jacobian correction.
+
+The development implementation adds two learned preconditioners that can be refitted to weighted particles during annealing.
+
+| Development example setting | Preconditioner |
+|---|---|
+| `--flow off` | **Sampler** coordinates unchanged. The chosen mutation kernel fits and uses its own proposal geometry. |
+| `--flow nfm` | **Normalizing Flow Maps (NFM).** A time-conditioned autoregressive model learns a transformation toward a Gaussian reference. The sampler uses the fitted endpoint map and its inverse during mutation. |
+| `--flow cdflow` | **CDFlow.** A structured invertible model combines circulant and diagonal transformations with nonlinear coupling layers. It is fitted to weighted particles using a Gaussian base density. |
+
+For example, `pcn` with CDFlow first maps particles into learned coordinates and then fits a Student-$t$ reference in those coordinates. With `--flow off`, the same kernel fits its Student-$t$ reference directly in the sampler coordinates. In both cases, the inference target is the same tempered posterior.
 
 
 
-## Literature
----
+## JAX implementation
 
-1. **Compiling machine learning programs via high-level tracing**
-   Frostig, R., Johnson, M. J., Leary, C. (2018).
-   Link: https://research.google/pubs/compiling-machine-learning-programs-via-high-level-tracing/
+The sampler uses JAX array operations, just-in-time compilation, and vectorization for particle computations on CPU and GPU. Automatic differentiation also supplies the optional curvature calculations for DILI-pCN. [JAX documentation](https://docs.jax.dev/en/latest/notebooks/thinking_in_jax.html)
 
-2. **JAX: composable transformations of Python+NumPy programs**
-   Bradbury, J., Frostig, R., Hawkins, P., Johnson, M. J., Leary, C., Maclaurin, D., Necula, G., Paszke, A., VanderPlas, J., Wanderman-Milne, S., & Zhang, Q. (2018).
-   Link: https://github.com/jax-ml/jax
+## Repositories
 
-3. **Sequential Monte Carlo samplers** 
-   Del Moral, P., Doucet, A., Jasra, A. (2006).  
-   Link: https://www.stats.ox.ac.uk/~doucet/delmoral_doucet_jasra_sequentialmontecarlosamplersJRSSB.pdf
-
-4. **Sequential Monte Carlo for Bayesian Computation**  
-   Del Moral, P., Doucet, A., & Jasra, A. (2008).  
-   Link: https://people.bordeaux.inria.fr/pierre.delmoral/valencia.pdf
-
-5. **Annealed importance sampling**  
-   Neal, R. M. (1998).  
-   Link: https://arxiv.org/pdf/physics/9803008
-
-6. **MCMC Methods for Functions: Modifying Old Algorithms to Make Them Faster**  
-   Cotter, S. L., Roberts, G. O., Stuart, A. M., White, D. (2013).  
-   Link: https://eprints.maths.manchester.ac.uk/2215/1/1202.0709v3.pdf
-
-7. **Accelerating astronomical and cosmological inference with Preconditioned Monte Carlo**  
-   Karamanis, M., Beutler, F., Peacock, J. A., Nabergoj, D., Seljak, U. (2022).  
-   Link: https://arxiv.org/abs/2207.05652
-
-8. **Rethinking the Effective Sample Size**  
-   Elvira, V., Martino, L., Robert, C. P. (2022).  
-   Link: https://arxiv.org/abs/1809.04129
-
-9. **The EM algorithm**  
-   Peel, D., McLachlan, G. J. (2000).  
-   Link: https://www.econstor.eu/handle/10419/22198
-
-10. **Stan: A Probabilistic Programming Language**  
-   Carpenter, B., Gelman, A., Hoffman, M. D., Lee, D., Goodrich, B., Betancourt, M., Riddell, A. (2017).  
-   Journal of Statistical Software, 76(1), 1–32.  
-   Link: https://www.jstatsoft.org/article/view/v076i01
-
-11. **Validating Sequential Monte Carlo for Gravitational-Wave Inference**  
-   Williams, M. J., Karamanis, M., Luo, Y., & Seljak, U. (2025).   
-   Link: https://arxiv.org/abs/2506.18977
+- **Core sampler** — SMC algorithms, particle history, mutation kernels, delayed acceptance. [jaxpsmc/jaxpsmc](https://github.com/jaxpsmc/jaxpsmc)
+- **Sampling examples** — synthetic benchmarks, numerical experiments, and gravitational-wave inference examples. [jaxpsmc/jaxpsmc-sampling_examples](https://github.com/jaxpsmc/jaxpsmc-sampling_examples)
