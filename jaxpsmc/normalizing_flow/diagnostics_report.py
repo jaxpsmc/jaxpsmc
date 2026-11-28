@@ -165,7 +165,7 @@ def write_flow_diagnostics(
             group = names[start : start + 4]
             fig = Figure(figsize=(9, 2.6 * len(group) + 0.8), layout="constrained")
             axes = fig.subplots(len(group), 1, squeeze=False)[:, 0]
-            for i, (ax, name) in enumerate(zip(axes, group), start=start):
+            for i, (ax, name) in enumerate(zip(axes, group, strict=True), start=start):
                 for j, label in enumerate(
                     (
                         "history at previous beta",
@@ -187,7 +187,7 @@ def write_flow_diagnostics(
                         population[:, -1, 1, i],
                         population[:, -1, 3, i],
                         alpha=0.15,
-                        label="mutated 5–95%",
+                        label="mutated 5-95%",
                     )
                     ax.plot(
                         np.arange(1, len(beta) + 1),

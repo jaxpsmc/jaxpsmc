@@ -29,7 +29,9 @@ class _Translation(NamedTuple):
 def _initial(effective=1, *, diagnostics=False):
     state = training.FlowFitState.initial(_Translation(jnp.float32(0)), effective)
     if diagnostics:
-        state = state._replace(diagnostics=jnp.full(len(FIT_FIELDS), jnp.nan, jnp.float32))
+        state = state._replace(
+            diagnostics=jnp.full(len(FIT_FIELDS), jnp.nan, jnp.float32)
+        )
     return state
 
 
@@ -54,9 +56,16 @@ def _project(flow):
 
 def _fit(state, particles, weights, *, iteration=0, beta=0.5, n_active=1, **kwargs):
     return training.refresh_flow(
-        state, particles, weights, jax.random.PRNGKey(29),
-        iteration=iteration, beta=beta, n_active=n_active, patience=1,
-        batch_loss=kwargs.pop("batch_loss", _constant_gradient), **kwargs,
+        state,
+        particles,
+        weights,
+        jax.random.PRNGKey(29),
+        iteration=iteration,
+        beta=beta,
+        n_active=n_active,
+        patience=1,
+        batch_loss=kwargs.pop("batch_loss", _constant_gradient),
+        **kwargs,
     )
 
 
@@ -89,7 +98,13 @@ def test_logical_batch_size(effective, count, expected):
     ],
 )
 def test_epoch_policy_tracks_current_iterate_and_checkpoint(
-    losses, patience, limit, selected, epochs, finite, best_epoch,
+    losses,
+    patience,
+    limit,
+    selected,
+    epochs,
+    finite,
+    best_epoch,
 ):
     values = jnp.asarray(losses, dtype=jnp.float32)
 
@@ -98,9 +113,16 @@ def test_epoch_policy_tracks_current_iterate_and_checkpoint(
 
     start = (jnp.int32(0), jnp.int32(1), epoch, patience, jnp.float32, limit)
     actual = training._select_epochs(*start)
-    assert tuple(value.item() for value in actual) == (selected, epochs, finite, best_epoch)
+    assert tuple(value.item() for value in actual) == (
+        selected,
+        epochs,
+        finite,
+        best_epoch,
+    )
     assert tuple(value.item() for value in training._run_epochs(*start)) == (
-        selected, epochs, finite,
+        selected,
+        epochs,
+        finite,
     )
 
 
@@ -125,14 +147,18 @@ def test_refresh_uses_fixed_positive_split_and_keeps_best_map(projected):
     assert (stats["best_epoch"], stats["stop_epoch"]) == (1, 2)
     for label, indices in (("train", train), ("valid", valid)):
         mass = np.asarray(weights)[indices].astype(np.float64)
-        np.testing.assert_allclose(stats[label + "_ess"], mass.sum()**2 / (mass @ mass),
-                                   rtol=2e-6)
-        np.testing.assert_allclose(stats[label + "_max_weight"], mass.max() / mass.sum(),
-                                   rtol=2e-6)
+        np.testing.assert_allclose(
+            stats[label + "_ess"], mass.sum() ** 2 / (mass @ mass), rtol=2e-6
+        )
+        np.testing.assert_allclose(
+            stats[label + "_max_weight"], mass.max() / mass.sum(), rtol=2e-6
+        )
     for label, shift in (("previous", 0), ("fitted", expected_shift)):
         coordinates = np.asarray(x, dtype=np.float64)[valid, 0] + shift
-        nll = np.average(0.5 * (coordinates**2 + np.log(2 * np.pi)),
-                         weights=np.asarray(weights)[valid])
+        nll = np.average(
+            0.5 * (coordinates**2 + np.log(2 * np.pi)),
+            weights=np.asarray(weights)[valid],
+        )
         np.testing.assert_allclose(stats[label + "_nll"], nll, rtol=2e-6)
 
 
@@ -175,9 +201,12 @@ def test_padded_minibatches_match_hand_computed_adam_updates():
     shuffled = training_rows[permutation[permutation < len(training_rows)]]
     first_moment = second_moment = expected_shift = 0.0
     for batch_id, start in enumerate(range(0, len(shuffled), 2)):
-        rows = shuffled[start:start + 2]
-        noise = float(jax.random.uniform(jax.random.fold_in(noise_key, batch_id),
-                                         (), dtype=jnp.float32))
+        rows = shuffled[start : start + 2]
+        noise = float(
+            jax.random.uniform(
+                jax.random.fold_in(noise_key, batch_id), (), dtype=jnp.float32
+            )
+        )
         gradient = -min(1.0, np.average(x[rows, 0], weights=weights[rows]) + noise)
         first_moment = 0.9 * first_moment + 0.1 * gradient
         second_moment = 0.999 * second_moment + 0.001 * gradient**2
@@ -188,30 +217,42 @@ def test_padded_minibatches_match_hand_computed_adam_updates():
     np.testing.assert_allclose(result.flow.shift, expected_shift, rtol=3e-5)
 
 
-@pytest.mark.parametrize(("iteration", "beta", "due"), [(1, 0.5, False), (3, 0.5, True),
-                                                       (1, 1.0, True)])
+@pytest.mark.parametrize(
+    ("iteration", "beta", "due"), [(1, 0.5, False), (3, 0.5, True), (1, 1.0, True)]
+)
 def test_fitted_refresh_respects_schedule_and_forces_terminal_fit(iteration, beta, due):
-    state = _initial(12)._replace(fitted=jnp.asarray(True), last_fit_epochs=jnp.int32(17))
+    state = _initial(12)._replace(
+        fitted=jnp.asarray(True), last_fit_epochs=jnp.int32(17)
+    )
     x = jnp.array([[1], [2]], jnp.float32)
-    result = _fit(state, x, jnp.ones(2, jnp.float32), iteration=iteration, beta=beta, n_active=2)
+    result = _fit(
+        state, x, jnp.ones(2, jnp.float32), iteration=iteration, beta=beta, n_active=2
+    )
     assert result.fit_ok and result.fitted
     assert int(result.last_fit_epochs) == (2 if due else 17)
     np.testing.assert_allclose(result.flow.shift, 0.001 if due else 0.0, rtol=3e-5)
 
 
-@pytest.mark.parametrize(("weight_values", "coordinates", "effective", "n_active", "ok"), [
-    ([1], [2], 1, 1, True),
-    ([0, 1], [np.nan, 2], 1, 1, True),
-    ([0, 0], [np.nan, np.inf], 1, 1, True),
-    ([-1, 1], [1, 2], 1, 1, False),
-    ([np.inf, 1], [1, 2], 1, 1, False),
-    ([np.nan, 1], [1, 2], 1, 1, False),
-    ([1, 1], [1, np.inf], 1, 1, False),
-    ([1, 1], [1, 2], 0, 1, False),
-    ([1, 1], [1, 2], 1, 0, False),
-])
+@pytest.mark.parametrize(
+    ("weight_values", "coordinates", "effective", "n_active", "ok"),
+    [
+        ([1], [2], 1, 1, True),
+        ([0, 1], [np.nan, 2], 1, 1, True),
+        ([0, 0], [np.nan, np.inf], 1, 1, True),
+        ([-1, 1], [1, 2], 1, 1, False),
+        ([np.inf, 1], [1, 2], 1, 1, False),
+        ([np.nan, 1], [1, 2], 1, 1, False),
+        ([1, 1], [1, np.inf], 1, 1, False),
+        ([1, 1], [1, 2], 0, 1, False),
+        ([1, 1], [1, 2], 1, 0, False),
+    ],
+)
 def test_invalid_or_insufficient_rows_preserve_previous_map(
-    weight_values, coordinates, effective, n_active, ok,
+    weight_values,
+    coordinates,
+    effective,
+    n_active,
+    ok,
 ):
     state = _initial(effective)._replace(last_fit_epochs=jnp.int32(7))
     x = jnp.asarray(coordinates, jnp.float32).reshape(-1, 1)
@@ -224,7 +265,9 @@ def test_invalid_or_insufficient_rows_preserve_previous_map(
 
 @pytest.mark.parametrize("fitted", [False, True])
 def test_nonfinite_optimizer_step_rolls_back_map(fitted):
-    state = _initial()._replace(flow=_Translation(jnp.float32(0.25)), fitted=jnp.asarray(fitted))
+    state = _initial()._replace(
+        flow=_Translation(jnp.float32(0.25)), fitted=jnp.asarray(fitted)
+    )
     x = jnp.array([[1], [2]], jnp.float32)
     result = _fit(state, x, jnp.ones(2, jnp.float32), batch_loss=_nonfinite_gradient)
     assert not result.fit_ok
@@ -233,14 +276,37 @@ def test_nonfinite_optimizer_step_rolls_back_map(fitted):
     assert int(result.last_fit_epochs) == 1
 
 
-@pytest.mark.parametrize(("particles", "weights", "error", "message"), [
-    (jnp.ones(2, jnp.float32), jnp.ones(2, jnp.float32), ValueError, "matrix"),
-    (jnp.ones((2, 2), jnp.float32), jnp.ones(2, jnp.float32), ValueError, "n_dim"),
-    (jnp.ones((2, 1), jnp.float32), jnp.ones((2, 1), jnp.float32), ValueError, "one entry"),
-    (jnp.empty((0, 1), jnp.float32), jnp.empty(0, jnp.float32), ValueError, "positive capacity"),
-    (jnp.ones((2, 1), jnp.float16), jnp.ones(2, jnp.float32), TypeError, "float32/float64"),
-    (jnp.ones((2, 1), jnp.float32), jnp.ones(2, jnp.int32), TypeError, "floating-point"),
-])
+@pytest.mark.parametrize(
+    ("particles", "weights", "error", "message"),
+    [
+        (jnp.ones(2, jnp.float32), jnp.ones(2, jnp.float32), ValueError, "matrix"),
+        (jnp.ones((2, 2), jnp.float32), jnp.ones(2, jnp.float32), ValueError, "n_dim"),
+        (
+            jnp.ones((2, 1), jnp.float32),
+            jnp.ones((2, 1), jnp.float32),
+            ValueError,
+            "one entry",
+        ),
+        (
+            jnp.empty((0, 1), jnp.float32),
+            jnp.empty(0, jnp.float32),
+            ValueError,
+            "positive capacity",
+        ),
+        (
+            jnp.ones((2, 1), jnp.float16),
+            jnp.ones(2, jnp.float32),
+            TypeError,
+            "float32/float64",
+        ),
+        (
+            jnp.ones((2, 1), jnp.float32),
+            jnp.ones(2, jnp.int32),
+            TypeError,
+            "floating-point",
+        ),
+    ],
+)
 def test_refresh_rejects_invalid_static_inputs(particles, weights, error, message):
     with pytest.raises(error, match=message):
         _fit(_initial(), particles, weights)

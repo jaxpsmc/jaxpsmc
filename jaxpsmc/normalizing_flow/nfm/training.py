@@ -8,7 +8,9 @@ import jax
 import jax.numpy as jnp
 
 from ..training import FlowFitState as NFMFitState
-from ..training import _logical_batch_size, _run_epochs, refresh_flow
+from ..training import refresh_flow
+
+__all__ = ["NFMFitState", "refresh_nfm"]
 
 
 def _batch_loss(flow, particles, weights, key):
@@ -28,6 +30,14 @@ def _batch_loss(flow, particles, weights, key):
 
 def refresh_nfm(state, particles, weights, key, *, iteration, beta, n_active):
     """Fit the single-time NFM-D objective on retained particles."""
-    return refresh_flow(state, particles, weights, key, iteration=iteration, beta=beta,
-                        n_active=n_active, patience=state.flow.config.stale_epochs,
-                        batch_loss=_batch_loss)
+    return refresh_flow(
+        state,
+        particles,
+        weights,
+        key,
+        iteration=iteration,
+        beta=beta,
+        n_active=n_active,
+        patience=state.flow.config.stale_epochs,
+        batch_loss=_batch_loss,
+    )

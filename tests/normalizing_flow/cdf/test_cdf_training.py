@@ -34,9 +34,13 @@ def _state(dimension=2, steps=2, fitted=False):
 class TestCDFTraining(unittest.TestCase):
     def assert_same_parameters(self, actual, expected):
         self.assertEqual(actual.config, expected.config)
-        self.assertEqual(jax.tree.structure(actual.params), jax.tree.structure(expected.params))
+        self.assertEqual(
+            jax.tree.structure(actual.params), jax.tree.structure(expected.params)
+        )
         for actual_leaf, expected_leaf in zip(
-            jax.tree.leaves(actual.params), jax.tree.leaves(expected.params), strict=True
+            jax.tree.leaves(actual.params),
+            jax.tree.leaves(expected.params),
+            strict=True,
         ):
             np.testing.assert_array_equal(actual_leaf, expected_leaf)
 
@@ -45,14 +49,19 @@ class TestCDFTraining(unittest.TestCase):
         flow = _state(dimension=1, steps=1).flow
         params = flow.params
         # z = -3 * (2*x + 0.25), with log|dz/dx| = log(6).
-        flow = CDFlow(flow.config, params._replace(
-            log_scale=jnp.array([[np.log(2)]], dtype=jnp.float32),
-            shift=jnp.array([[0.25]], dtype=jnp.float32),
-            diagonal=jnp.array([[[-3.0], [1.0]]], dtype=jnp.float32),
-            real=jnp.ones_like(params.real),
-        ))
+        flow = CDFlow(
+            flow.config,
+            params._replace(
+                log_scale=jnp.array([[np.log(2)]], dtype=jnp.float32),
+                shift=jnp.array([[0.25]], dtype=jnp.float32),
+                diagonal=jnp.array([[[-3.0], [1.0]]], dtype=jnp.float32),
+                real=jnp.ones_like(params.real),
+            ),
+        )
         repeats = 16
-        x = jnp.tile(jnp.array([[-0.5], [3.5], [1.25]], dtype=jnp.float32), (repeats, 1))
+        x = jnp.tile(
+            jnp.array([[-0.5], [3.5], [1.25]], dtype=jnp.float32), (repeats, 1)
+        )
         key = jax.random.PRNGKey(0)
         z = -3 * (2 * np.asarray(x, dtype=np.float64)[:, 0] + 0.25)
         probabilities = np.tile([0.25, 0.0, 0.75], repeats) / repeats
@@ -105,21 +114,28 @@ class TestCDFTraining(unittest.TestCase):
         for i in range(state.flow.config.n_steps):
             mean = np.average(values, axis=0, weights=mass)
             denominator = mass.sum() - (mass @ mass) / mass.sum()
-            variance = np.sum(mass[:, None] * (values - mean)**2, axis=0) / denominator
+            variance = (
+                np.sum(mass[:, None] * (values - mean) ** 2, axis=0) / denominator
+            )
             scale = np.sqrt(variance) + 1e-6
-            np.testing.assert_allclose(result.params.log_scale[i], -np.log(scale),
-                                       rtol=2e-5, atol=3e-6)
-            np.testing.assert_allclose(result.params.shift[i], -mean / scale,
-                                       rtol=2e-5, atol=3e-6)
-            params = jax.tree.map(lambda a: a[i:i + 1], state.flow.params)
+            np.testing.assert_allclose(
+                result.params.log_scale[i], -np.log(scale), rtol=2e-5, atol=3e-6
+            )
+            np.testing.assert_allclose(
+                result.params.shift[i], -mean / scale, rtol=2e-5, atol=3e-6
+            )
+            params = jax.tree.map(lambda a, i=i: a[i : i + 1], state.flow.params)
             params = params._replace(
                 log_scale=jnp.asarray(-np.log(scale)[None, :], dtype=jnp.float32),
                 shift=jnp.asarray((-mean / scale)[None, :], dtype=jnp.float32),
             )
-            single_step = CDFlow(CDFlowConfig(n_dim=2, n_steps=1, hidden_width=3), params)
-            values = np.asarray(single_step.transform_and_log_det(
-                values.astype(np.float32)
-            )[0], dtype=np.float64)
+            single_step = CDFlow(
+                CDFlowConfig(n_dim=2, n_steps=1, hidden_width=3), params
+            )
+            values = np.asarray(
+                single_step.transform_and_log_det(values.astype(np.float32))[0],
+                dtype=np.float64,
+            )
 
         for field in ("diagonal", "real", "imag", "first", "hidden", "output"):
             for actual, original in zip(
@@ -131,20 +147,26 @@ class TestCDFTraining(unittest.TestCase):
 
     def test_actnorm_weight_correction_survives_skew_and_constant_coordinate(self):
         state = _state(steps=1)
-        x = jnp.array([[0, 4], [2, 4], [np.nan, np.nan], [np.nan, np.nan]], dtype=jnp.float32)
+        x = jnp.array(
+            [[0, 4], [2, 4], [np.nan, np.nan], [np.nan, np.nan]], dtype=jnp.float32
+        )
         weights = jnp.array([1, 1e-9, 0, 0], dtype=jnp.float32)
         flow = training._prepare(state, x, weights, jnp.arange(4), jnp.int32(2))
         # With two positively weighted samples the unbiased variance is (a-b)^2/2.
         std = np.sqrt([2.0, 0.0]) + 1e-6
         mean = np.array([2e-9 / (1 + 1e-9), 4.0])
         np.testing.assert_allclose(flow.params.log_scale[0], -np.log(std), rtol=2e-6)
-        np.testing.assert_allclose(flow.params.shift[0], -mean / std, rtol=2e-6, atol=1e-12)
+        np.testing.assert_allclose(
+            flow.params.shift[0], -mean / std, rtol=2e-6, atol=1e-12
+        )
 
     def test_prepare_preserves_fitted_flow_even_with_nonfinite_particles(self):
         state = _state(fitted=True)
         x = jnp.full((4, 2), jnp.nan, dtype=jnp.float32)
         weights = jnp.zeros(4, dtype=jnp.float32)
-        result = jax.jit(training._prepare)(state, x, weights, jnp.arange(4), jnp.int32(2))
+        result = jax.jit(training._prepare)(
+            state, x, weights, jnp.arange(4), jnp.int32(2)
+        )
         self.assert_same_parameters(result, state.flow)
 
     def test_refresh_defers_first_fit_and_validates_only_positive_rows(self):
@@ -155,7 +177,9 @@ class TestCDFTraining(unittest.TestCase):
 
         def delegated(previous, *args, **kwargs):
             # A visible runtime marker distinguishes the branches under JAX tracing.
-            return previous._replace(fitted=jnp.asarray(True), fit_ok=jnp.asarray(False))
+            return previous._replace(
+                fitted=jnp.asarray(True), fit_ok=jnp.asarray(False)
+            )
 
         with patch.object(training, "refresh_flow", delegated):
             refresh = jax.jit(training.refresh_cdf.__wrapped__)
@@ -165,17 +189,31 @@ class TestCDFTraining(unittest.TestCase):
                 ("negative mass", state, x, weights.at[4].set(-1), 3, False),
                 ("NaN mass", state, x, weights.at[4].set(jnp.nan), 3, False),
                 ("infinite mass", state, x, weights.at[2].set(jnp.inf), 3, False),
-                ("zero effective size", state._replace(initial_n_effective=jnp.float32(0)),
-                 x, weights, 3, False),
+                (
+                    "zero effective size",
+                    state._replace(initial_n_effective=jnp.float32(0)),
+                    x,
+                    weights,
+                    3,
+                    False,
+                ),
                 ("zero active count", state, x, weights, 0, False),
             ):
                 with self.subTest(case=name):
-                    result = refresh(previous, particles, mass, key,
-                                     iteration=0, beta=0.4, n_active=active)
+                    result = refresh(
+                        previous,
+                        particles,
+                        mass,
+                        key,
+                        iteration=0,
+                        beta=0.4,
+                        n_active=active,
+                    )
                     self.assertFalse(result.fitted)
                     self.assertEqual(bool(result.fit_ok), expected)
-                    np.testing.assert_array_equal(result.initial_n_effective,
-                                                  previous.initial_n_effective)
+                    np.testing.assert_array_equal(
+                        result.initial_n_effective, previous.initial_n_effective
+                    )
                     self.assert_same_parameters(result.flow, previous.flow)
 
     def test_refresh_delegates_at_four_positive_rows_and_when_already_fitted(self):
@@ -184,8 +222,20 @@ class TestCDFTraining(unittest.TestCase):
         weights = jnp.array([1, 1, 1, 1, 0], dtype=jnp.float32)
         key = jax.random.PRNGKey(41)
 
-        def delegated(previous, particles, mass, rng, *, iteration, beta, n_active,
-                      patience, batch_loss, prepare, project):
+        def delegated(
+            previous,
+            particles,
+            mass,
+            rng,
+            *,
+            iteration,
+            beta,
+            n_active,
+            patience,
+            batch_loss,
+            prepare,
+            project,
+        ):
             self.assertEqual(patience, 4)
             self.assertIs(batch_loss, training._batch_loss)
             self.assertIs(prepare, training._prepare)
@@ -194,17 +244,21 @@ class TestCDFTraining(unittest.TestCase):
             np.testing.assert_array_equal(mass, expected_weights)
             np.testing.assert_array_equal(rng, key)
             self.assertEqual((iteration, beta, n_active), (7, 0.5, 4))
-            return previous._replace(fit_ok=jnp.asarray(False), fitted=jnp.asarray(True))
+            return previous._replace(
+                fit_ok=jnp.asarray(False), fitted=jnp.asarray(True)
+            )
 
         expected_weights = weights
         with patch.object(training, "refresh_flow", delegated), jax.disable_jit():
-            first = training.refresh_cdf(state, x, weights, key,
-                                         iteration=7, beta=0.5, n_active=4)
+            first = training.refresh_cdf(
+                state, x, weights, key, iteration=7, beta=0.5, n_active=4
+            )
             self.assertFalse(first.fit_ok)
             self.assertTrue(first.fitted)
             fitted = state._replace(fitted=jnp.asarray(True))
             expected_weights = weights.at[3].set(0)
-            warm = training.refresh_cdf(fitted, x, expected_weights, key,
-                                        iteration=7, beta=0.5, n_active=4)
+            warm = training.refresh_cdf(
+                fitted, x, expected_weights, key, iteration=7, beta=0.5, n_active=4
+            )
             self.assertFalse(warm.fit_ok)
             self.assertTrue(warm.fitted)

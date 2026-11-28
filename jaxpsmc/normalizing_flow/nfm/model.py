@@ -12,17 +12,26 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-from nfm.models.nfmd import NFMDMetaBlock, TimestepEmbedding
-from nfm.models.permutation import PermutationFlip
+from nfm.models.nfmd import (  # type: ignore[import-untyped]
+    NFMDMetaBlock,
+    TimestepEmbedding,
+)
+from nfm.models.permutation import PermutationFlip  # type: ignore[import-untyped]
 
 from .config import NFMConfig
 
 
 def _block(cfg: NFMConfig, index: int) -> NFMDMetaBlock:
     return NFMDMetaBlock(
-        in_channels=1, channels=cfg.channels, num_patches=cfg.n_dim,
-        num_layers=cfg.n_layers, num_classes=1, permutation=PermutationFlip(bool(index % 2)),
-        clip_range=cfg.clip_range, dtype=jnp.float32, attn_impl="einsum",
+        in_channels=1,
+        channels=cfg.channels,
+        num_patches=cfg.n_dim,
+        num_layers=cfg.n_layers,
+        num_classes=1,
+        permutation=PermutationFlip(bool(index % 2)),
+        clip_range=cfg.clip_range,
+        dtype=jnp.float32,
+        attn_impl="einsum",
     )
 
 
@@ -55,7 +64,9 @@ class NFMFlow:
         tokens = jnp.zeros((1, config.n_dim, 1), jnp.float32)
         context = jnp.zeros((1, config.channels), jnp.float32)
         blocks = tuple(
-            _block(config, i).init(keys[i + 2], tokens, None, context, context)["params"]
+            _block(config, i).init(keys[i + 2], tokens, None, context, context)[
+                "params"
+            ]
             for i in range(config.n_blocks)
         )
         return cls(config, (s_params, t_params, blocks))
@@ -92,7 +103,10 @@ class NFMFlow:
         for i, params in enumerate(self.params[2]):
             block = _block(self.config, i)
             _, _, alpha, shift = block.apply(
-                {"params": params}, values[..., None].astype(jnp.float32), None, *contexts
+                {"params": params},
+                values[..., None].astype(jnp.float32),
+                None,
+                *contexts,
             )
             alpha = alpha[..., 0].astype(values.dtype)
             shift = shift[..., 0].astype(values.dtype)
@@ -122,24 +136,36 @@ class NFMFlow:
             block = _block(cfg, i)
             ordered = block.permutation(values)
             variables = {"params": self.params[2][i]}
-            empty = tuple(jnp.zeros(cache_shape, jnp.float32) for _ in range(cfg.n_layers))
+            empty = tuple(
+                jnp.zeros(cache_shape, jnp.float32) for _ in range(cfg.n_layers)
+            )
 
-            def reconstruct(index, carry):
+            def reconstruct(index, carry, block=block, variables=variables):
                 coords, logdet, keys, vals = carry
                 # Upstream reverse_step writes into local Python containers.
                 # Keep the loop carry functional and allocate only the active cache.
                 k_cache = [{"cond": k, "idx": index} for k in keys]
                 v_cache = [{"cond": v, "idx": index} for v in vals]
                 alpha, shift, k_cache, v_cache = block.apply(
-                    variables, coords[..., None], index, *contexts, y=None,
-                    k_cache=k_cache, v_cache=v_cache, method=block.reverse_step,
+                    variables,
+                    coords[..., None],
+                    index,
+                    *contexts,
+                    y=None,
+                    k_cache=k_cache,
+                    v_cache=v_cache,
+                    method=block.reverse_step,
                 )
                 alpha = alpha[:, 0, 0].astype(coords.dtype)
                 shift = shift[:, 0, 0].astype(coords.dtype)
                 next_index = index + 1
                 decoded = coords[:, next_index] * jnp.exp(alpha) + shift
-                return (coords.at[:, next_index].set(decoded), logdet + alpha,
-                        tuple(c["cond"] for c in k_cache), tuple(c["cond"] for c in v_cache))
+                return (
+                    coords.at[:, next_index].set(decoded),
+                    logdet + alpha,
+                    tuple(c["cond"] for c in k_cache),
+                    tuple(c["cond"] for c in v_cache),
+                )
 
             ordered, determinant, _, _ = jax.lax.fori_loop(
                 0, dimension - 1, reconstruct, (ordered, determinant, empty, empty)

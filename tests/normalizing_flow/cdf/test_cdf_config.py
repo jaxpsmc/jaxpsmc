@@ -10,12 +10,16 @@ class TestCDFlowConfig(unittest.TestCase):
     def test_defaults(self):
         config = CDFlowConfig(n_dim=1)
 
-        self.assertEqual((config.n_dim, config.n_steps, config.hidden_width), (1, 2, 32))
+        self.assertEqual(
+            (config.n_dim, config.n_steps, config.hidden_width), (1, 2, 32)
+        )
 
     def test_explicit_architecture(self):
         config = CDFlowConfig(n_dim=7, n_steps=3, hidden_width=19)
 
-        self.assertEqual((config.n_dim, config.n_steps, config.hidden_width), (7, 3, 19))
+        self.assertEqual(
+            (config.n_dim, config.n_steps, config.hidden_width), (7, 3, 19)
+        )
 
     def test_each_architecture_field_rejects_invalid_values(self):
         valid_fields = {"n_dim": 7, "n_steps": 3, "hidden_width": 19}
@@ -25,7 +29,9 @@ class TestCDFlowConfig(unittest.TestCase):
             for value in invalid_values:
                 with self.subTest(field=field, value=value):
                     fields = {**valid_fields, field: value}
-                    with self.assertRaisesRegex(ValueError, "must be positive integers"):
+                    with self.assertRaisesRegex(
+                        ValueError, "must be positive integers"
+                    ):
                         CDFlowConfig(**fields)
 
     def test_all_architecture_fields_accept_one(self):

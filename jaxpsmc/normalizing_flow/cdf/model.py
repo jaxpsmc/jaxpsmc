@@ -17,24 +17,27 @@ class _Dense(NamedTuple):
 class _Step(NamedTuple):
     log_scale: jax.Array
     shift: jax.Array
-    diagonal: jax.Array       # Left and right factors of D_left C D_right.
-    real: jax.Array           # Real coefficients of the one-sided circulant spectrum.
-    imag: jax.Array           # Imaginary coefficients of conjugate-paired bins only.
+    diagonal: jax.Array  # Left and right factors of D_left C D_right.
+    real: jax.Array  # Real coefficients of the one-sided circulant spectrum.
+    imag: jax.Array  # Imaginary coefficients of conjugate-paired bins only.
     first: _Dense
     hidden: _Dense
     output: _Dense
 
 
 def _spectrum(step):
-    imaginary = jnp.zeros_like(step.real).at[1:1 + step.imag.size].set(step.imag)
+    imaginary = jnp.zeros_like(step.real).at[1 : 1 + step.imag.size].set(step.imag)
     return jax.lax.complex(step.real, imaginary)
 
 
 def _normalize(step):
     """Source max-magnitude normalization, independently within each flow step."""
     magnitude = jnp.max(jnp.abs(_spectrum(step)))
-    return step._replace(diagonal=step.diagonal / jnp.max(jnp.abs(step.diagonal)),
-                         real=step.real / magnitude, imag=step.imag / magnitude)
+    return step._replace(
+        diagonal=step.diagonal / jnp.max(jnp.abs(step.diagonal)),
+        real=step.real / magnitude,
+        imag=step.imag / magnitude,
+    )
 
 
 def _init_step(key, config, dtype):
@@ -50,13 +53,24 @@ def _init_step(key, config, dtype):
         # Two independent networks, for log-scale and translation respectively.
         kw, kb = jax.random.split(layer_key)
         bound = max(inputs, 1) ** -0.5
-        return _Dense(jax.random.uniform(kw, (2, inputs, outputs), dtype, -bound, bound),
-                      jax.random.uniform(kb, (2, outputs), dtype, -bound, bound))
+        return _Dense(
+            jax.random.uniform(kw, (2, inputs, outputs), dtype, -bound, bound),
+            jax.random.uniform(kb, (2, outputs), dtype, -bound, bound),
+        )
 
     zeros = jnp.zeros((d,), dtype)
-    return _normalize(_Step(zeros, zeros, diagonal, spectrum.real,
-                            spectrum.imag[1:1 + (d - 1) // 2], dense(k1, split, width),
-                            dense(k2, width, width), dense(k3, width, d - split)))
+    return _normalize(
+        _Step(
+            zeros,
+            zeros,
+            diagonal,
+            spectrum.real,
+            spectrum.imag[1 : 1 + (d - 1) // 2],
+            dense(k1, split, width),
+            dense(k2, width, width),
+            dense(k3, width, d - split),
+        )
+    )
 
 
 def _condition(step, x):
@@ -78,15 +92,22 @@ def _linear_logdet(step, spectrum):
     d = step.shift.size
     k = jnp.arange(spectrum.size)
     multiplicity = 1 + ((k > 0) & (2 * k < d)).astype(step.shift.dtype)
-    return (jnp.sum(step.log_scale) + jnp.sum(jnp.log(jnp.abs(step.diagonal)))
-            + jnp.sum(multiplicity * jnp.log(jnp.abs(spectrum))))
+    return (
+        jnp.sum(step.log_scale)
+        + jnp.sum(jnp.log(jnp.abs(step.diagonal)))
+        + jnp.sum(multiplicity * jnp.log(jnp.abs(spectrum)))
+    )
 
 
 def _forward(carry, step):
     x, ld = carry
     spectrum = _spectrum(step)
-    x = _mix(x * jnp.exp(step.log_scale) + step.shift,
-             step.diagonal[1], spectrum, step.diagonal[0])
+    x = _mix(
+        x * jnp.exp(step.log_scale) + step.shift,
+        step.diagonal[1],
+        spectrum,
+        step.diagonal[0],
+    )
     a, b = jnp.split(x, (step.first.weight.shape[1],), axis=-1)
     scale, shift = _condition(step, a)
     y = jnp.concatenate((a, b * jnp.exp(scale) + shift), axis=-1)
@@ -108,7 +129,7 @@ def _inverse(carry, step):
 @dataclass(frozen=True, eq=False)
 class CDFlow:
     config: CDFlowConfig
-    params: _Step             # Every leaf carries a leading flow-step axis.
+    params: _Step  # Every leaf carries a leading flow-step axis.
 
     def tree_flatten(self):
         return (self.params,), self.config

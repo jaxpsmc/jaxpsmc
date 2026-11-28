@@ -9,11 +9,11 @@ import jax.numpy as jnp
 from ..delayed_acceptance.da_conservative_damh_jax import (
     conservative_damh_step_jax,
 )
+from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from ..scaler_jax import (
     apply_boundary_conditions_x_jax,
     inverse_jax,
 )
-from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from .flow_jax import _flow_theta_to_u_jax, _flow_u_to_theta_jax
 
 Array = jax.Array
@@ -522,8 +522,11 @@ def likelihood_informed_pcn_jax(
 
     audit = None
     if collect_diagnostics:
-        audit = jnp.zeros(len(MUT_FIELDS), u.dtype).at[3].set(
-            use_delayed_acceptance * finite_current.sum())
+        audit = (
+            jnp.zeros(len(MUT_FIELDS), u.dtype)
+            .at[3]
+            .set(use_delayed_acceptance * finite_current.sum())
+        )
     carry0 = (
         key,
         u,
@@ -570,7 +573,7 @@ def likelihood_informed_pcn_jax(
             True means continue the loop.
             False means stop the loop.
         """
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _) = carry
+        _, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _ = carry
         return (i < jnp.asarray(n_max, dtype=i.dtype)) & (~done)
 
     def body_fn(carry):
@@ -763,7 +766,12 @@ def likelihood_informed_pcn_jax(
             u_rand = jax.random.uniform(k_unif, shape=(n_walkers,), dtype=dtype)
             accept_mask = u_rand < alpha
             accept_value = jnp.mean(alpha)
-            return accept_mask, accept_value, jnp.zeros_like(accept_mask), log_ratio_full
+            return (
+                accept_mask,
+                accept_value,
+                jnp.zeros_like(accept_mask),
+                log_ratio_full,
+            )
 
         def _da_accept(_):
             """
@@ -796,7 +804,12 @@ def likelihood_informed_pcn_jax(
                 c_const=da_c_const,
                 d_const=da_d_const,
             )
-            return da.accept, jnp.mean(da.prob_accept), da.pre_accept, da.log_ratio_stage1 + da.log_ratio_stage2
+            return (
+                da.accept,
+                jnp.mean(da.prob_accept),
+                da.pre_accept,
+                da.log_ratio_stage1 + da.log_ratio_stage2,
+            )
 
         accept_mask, accept_value, stage_one, stage_ratio = jax.lax.cond(
             jnp.asarray(use_delayed_acceptance),
@@ -806,13 +819,28 @@ def likelihood_informed_pcn_jax(
         )
 
         if collect_diagnostics:
-            def reference(z):
-                return -.5 * jnp.sum(((z-mu) @ eigvecs)**2 / var_dir, axis=1)
 
-            audit = mutation_stats(audit, accept_mask, finite1, stage_one, use_delayed_acceptance,
-                stage_ratio, u, u_prime, theta, theta_prime, beta*logl + logp + logdetj,
-                beta*logl_prime + logp_prime + logdetj_prime, reference, log_ratio_full,
-                flow, condition)
+            def reference(z):
+                return -0.5 * jnp.sum(((z - mu) @ eigvecs) ** 2 / var_dir, axis=1)
+
+            audit = mutation_stats(
+                audit,
+                accept_mask,
+                finite1,
+                stage_one,
+                use_delayed_acceptance,
+                stage_ratio,
+                u,
+                u_prime,
+                theta,
+                theta_prime,
+                beta * logl + logp + logdetj,
+                beta * logl_prime + logp_prime + logdetj_prime,
+                reference,
+                log_ratio_full,
+                flow,
+                condition,
+            )
 
         theta = jnp.where(accept_mask[:, None], theta_prime, theta)
         u = jnp.where(accept_mask[:, None], u_prime, u)
@@ -913,6 +941,6 @@ def likelihood_informed_pcn_jax(
         "accept": accept,
         "steps": i,
         "calls": calls,
-        **({"flow_diagnostics": audit} if collect_diagnostics else {}),
+        **({"flow_diagnostics": audit} if audit is not None else {}),
         "proposal_scale": sigma,
     }

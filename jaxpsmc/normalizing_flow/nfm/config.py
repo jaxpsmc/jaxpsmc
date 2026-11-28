@@ -30,10 +30,16 @@ class NFMConfig:
         for name in ("n_dim", "channels", "n_blocks", "n_layers"):
             _positive_int(name, getattr(self, name))
         if self.channels % 2 or self.channels % self.n_heads:
-            raise ValueError("channels must be even and divisible by the attention head count")
+            raise ValueError(
+                "channels must be even and divisible by the attention head count"
+            )
         for name in ("s_max", "clip_range"):
             value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Real)
+                or not isfinite(value)
+            ):
                 raise ValueError(f"{name} must be finite")
         if self.clip_range <= 0:
             raise ValueError("clip_range must be positive")

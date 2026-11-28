@@ -6,10 +6,10 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from ..normalizing_flow.diagnostics import MUT_FIELDS
 from ..mcmc.dili_pcn_jax import dili_pcn_jax
 from ..mcmc.li_pcn_jax import likelihood_informed_pcn_jax
 from ..mcmc.pcn_jax import preconditioned_pcn_jax
+from ..normalizing_flow.diagnostics import MUT_FIELDS
 
 #################################################################
 # 3. MUTATE
@@ -492,7 +492,11 @@ def mutate(
             "accept": z0f,
             "steps": z0i,
             "calls": z0i,
-            **({"flow_diagnostics": jnp.zeros(len(MUT_FIELDS), z0f.dtype)} if collect_diagnostics else {}),
+            **(
+                {"flow_diagnostics": jnp.zeros(len(MUT_FIELDS), z0f.dtype)}
+                if collect_diagnostics
+                else {}
+            ),
             "proposal_scale": proposal_scale0,
         }
 
@@ -547,7 +551,11 @@ def mutate(
         "accept": results["accept"],
         "steps": results["steps"],
         "calls_increment": results["calls"],
-        **({"flow_diagnostics": results["flow_diagnostics"]} if collect_diagnostics else {}),
+        **(
+            {"flow_diagnostics": results["flow_diagnostics"]}
+            if collect_diagnostics
+            else {}
+        ),
     }
 
     return results["key"], new_particles, info

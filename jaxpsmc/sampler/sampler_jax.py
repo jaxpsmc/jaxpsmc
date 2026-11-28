@@ -9,10 +9,17 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-# helper modules used by the sampler
-from ..normalizing_flow.diagnostics import FlowFitError, empty_fit, empty_stage, failed_stage, stage_stats
 from ..geometry.dili_geometry_jax import build_dili_pcn_geometry_jax
 from ..geometry.geometry_jax import Geometry, geometry_fit_jax
+
+# helper modules used by the sampler
+from ..normalizing_flow.diagnostics import (
+    FlowFitError,
+    empty_fit,
+    empty_stage,
+    failed_stage,
+    stage_stats,
+)
 from ..particles_jax import (
     ParticlesState,
     ParticlesStep,
@@ -1010,8 +1017,11 @@ def adaptive_flow_policy(flow, dimension):
     return refresh, steps, cap
 
 
-def transform_flow_history(flow, particles, sampling_mode, history_steps, history_width):
+def transform_flow_history(
+    flow, particles, sampling_mode, history_steps, history_width
+):
     """Encode retained u rows for geometry without evaluating unused history slots."""
+
     def encode(rows):
         return flow.transform_and_log_det(rows, None)[0]
 
@@ -1099,7 +1109,9 @@ def make_run_fn(
 
             if not isinstance(flow_obj, NFMFlow):
                 raise ValueError("adaptive_nfm requires an NFMFlow")
-        refresh, adaptive_steps, adaptive_cap = adaptive_flow_policy(flow_obj, cfg.n_dim)
+        refresh, adaptive_steps, adaptive_cap = adaptive_flow_policy(
+            flow_obj, cfg.n_dim
+        )
 
     use_pcn_bool = bool(cfg.preconditioned)
 
@@ -1361,7 +1373,7 @@ def make_run_fn(
                 dtype=dtype_i,
             )
 
-        local_gnh_effective_fn: Callable[[Array], Array] | None
+        local_gnh_effective_fn: Callable[..., Array] | None
         if kernel == "dili_pcn":
             if cfg.dili_autodiff_gnh:
                 local_gnh_effective_fn = _local_gnh_autodiff
@@ -1571,7 +1583,7 @@ def make_run_fn(
                 True means another outer SMC step should run.
             """
             # unpack values needed by the stop rule
-            _key_c, state_c, cur_c, _geom_c, _n_eff_c2, it, fit, trace = carry
+            _key_c, state_c, cur_c, _geom_c, _n_eff_c2, it, fit, _trace = carry
 
             # continue while sampler has not met stop rule
             not_done = not_termination_jax(
@@ -1627,8 +1639,12 @@ def make_run_fn(
                 if diagnostic_observables is not None:
                     fit = fit._replace(diagnostics=empty_fit(dtype))
                 fit = refresh(
-                    fit, cur_rw["u"], cur_rw["weights"], fit_key,
-                    iteration=state_c.t + 1, beta=cur_rw["beta"],
+                    fit,
+                    cur_rw["u"],
+                    cur_rw["weights"],
+                    fit_key,
+                    iteration=state_c.t + 1,
+                    beta=cur_rw["beta"],
                     n_active=n_active,
                 )
             stage_flow = fit.flow if train_flow else flow_obj
@@ -1637,10 +1653,16 @@ def make_run_fn(
                 transform = stage_flow.bijection.transform_and_log_det
                 if train_flow:
                     theta_keep = transform_flow_history(
-                        stage_flow, cur_rw["u"], sampling_mode, state_c.t, state_c.u.shape[1]
+                        stage_flow,
+                        cur_rw["u"],
+                        sampling_mode,
+                        state_c.t,
+                        state_c.u.shape[1],
                     )
                 else:
-                    theta_keep, _ = jax.vmap(lambda row: transform(row, None))(cur_rw["u"])
+                    theta_keep, _ = jax.vmap(lambda row: transform(row, None))(
+                        cur_rw["u"]
+                    )
                 geom_new, key_c, _ = geometry_fit_jax(
                     geom_c,
                     theta_keep,
@@ -1781,34 +1803,65 @@ def make_run_fn(
 
                 next_trace = trace
                 if diagnostic_observables is not None:
-                    record = stage_stats(diagnostic_observables, state_c, cur_c["beta"], cur_rw,
-                        rs_out, mutated, _info["flow_diagnostics"],
-                        fit.diagnostics if train_flow else empty_fit(dtype))
-                    next_trace = jax.tree.map(lambda a, v: a.at[it].set(v), trace, record)
-                return (key_c, next_state, cur_next, geom_new, n_eff_new, it + jnp.int32(1), fit, next_trace)
+                    record = stage_stats(
+                        diagnostic_observables,
+                        state_c,
+                        cur_c["beta"],
+                        cur_rw,
+                        rs_out,
+                        mutated,
+                        _info["flow_diagnostics"],
+                        fit.diagnostics if train_flow else empty_fit(dtype),
+                    )
+                    next_trace = jax.tree.map(
+                        lambda a, v: a.at[it].set(v), trace, record
+                    )
+                return (
+                    key_c,
+                    next_state,
+                    cur_next,
+                    geom_new,
+                    n_eff_new,
+                    it + jnp.int32(1),
+                    fit,
+                    next_trace,
+                )
 
             if train_flow:
+
                 def stop_stage(key):
                     failed_trace = trace
                     if diagnostic_observables is not None:
-                        record = failed_stage(diagnostic_observables, cur_c["x"], cur_rw["beta"], fit.diagnostics)
-                        failed_trace = jax.tree.map(lambda a, v: a.at[it].set(v), trace, record)
+                        record = failed_stage(
+                            diagnostic_observables,
+                            cur_c["x"],
+                            cur_rw["beta"],
+                            fit.diagnostics,
+                        )
+                        failed_trace = jax.tree.map(
+                            lambda a, v: a.at[it].set(v), trace, record
+                        )
                     return key, state_c, cur_c, geom_c, n_eff_c2, it, fit, failed_trace
 
                 return lax.cond(
-                    fit.fit_ok, finish_stage,
+                    fit.fit_ok,
+                    finish_stage,
                     stop_stage,
                     key_c,
                 )
             return finish_stage(key_c)
 
         # run outer SMC loop
-        initial_fit = FlowFitState.initial(flow_obj, cfg.n_effective) if train_flow else None
+        initial_fit = (
+            FlowFitState.initial(flow_obj, cfg.n_effective) if train_flow else None
+        )
         trace = None
         if diagnostic_observables is not None:
             row = empty_stage(diagnostic_observables, last_x)
-            trace = jax.tree.map(lambda a: jnp.broadcast_to(a, (n_max_steps,) + a.shape), row)
-            if train_flow:
+            trace = jax.tree.map(
+                lambda a: jnp.broadcast_to(a, (n_max_steps, *a.shape)), row
+            )
+            if initial_fit is not None:
                 initial_fit = initial_fit._replace(diagnostics=empty_fit(dtype))
         key, state, _cur, geom, n_eff_c, _itf, final_fit, trace = lax.while_loop(
             cond_fn,
@@ -1824,8 +1877,10 @@ def make_run_fn(
         )
         logz_err = jnp.asarray(jnp.nan, dtype=dtype)
 
-        output = RunOutputJAX(state=state, logz=logz_final, logz_err=logz_err, flow_diagnostics=trace)
-        return output, final_fit.fit_ok if train_flow else None
+        output = RunOutputJAX(
+            state=state, logz=logz_final, logz_err=logz_err, flow_diagnostics=trace
+        )
+        return output, final_fit.fit_ok if final_fit is not None else None
 
     def run(key: Array, n_total: int | None = None) -> RunOutputJAX:
         """

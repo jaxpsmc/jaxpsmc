@@ -14,7 +14,12 @@ def config():
 
 
 def test_defaults_and_architecture(config):
-    assert (config.n_dim, config.channels, config.n_blocks, config.n_layers) == (5, 64, 2, 3)
+    assert (config.n_dim, config.channels, config.n_blocks, config.n_layers) == (
+        5,
+        64,
+        2,
+        3,
+    )
     assert config.s_max == 0.1
     assert config.clip_range == 1.0
 
@@ -26,7 +31,9 @@ def test_controls_are_keyword_only(args):
 
 
 @pytest.mark.parametrize("field", ["n_dim", "channels", "n_blocks", "n_layers"])
-@pytest.mark.parametrize("invalid", [0, -2, True, False, np.bool_(True), 2.0, 2.5, "2", None])
+@pytest.mark.parametrize(
+    "invalid", [0, -2, True, False, np.bool_(True), 2.0, 2.5, "2", None]
+)
 def test_architecture_rejects_nonpositive_or_noninteger_values(config, field, invalid):
     with pytest.raises(ValueError, match=rf"^{field} must be a positive integer$"):
         replace(config, **{field: invalid})
@@ -34,13 +41,29 @@ def test_architecture_rejects_nonpositive_or_noninteger_values(config, field, in
 
 def test_architecture_accepts_numpy_integers_and_minimum_dimensions():
     config = NFMConfig(np.int64(1), np.int32(2), np.int32(1), np.int64(1))
-    assert (config.n_dim, config.channels, config.n_blocks, config.n_layers) == (1, 2, 1, 1)
+    assert (config.n_dim, config.channels, config.n_blocks, config.n_layers) == (
+        1,
+        2,
+        1,
+        1,
+    )
 
 
 @pytest.mark.parametrize(
     ("channels", "heads"),
-    [(2, 1), (62, 1), (64, 1), (126, 1), (128, 2), (190, 2),
-     (192, 3), (198, 3), (252, 3), (256, 4), (260, 4)],
+    [
+        (2, 1),
+        (62, 1),
+        (64, 1),
+        (126, 1),
+        (128, 2),
+        (190, 2),
+        (192, 3),
+        (198, 3),
+        (252, 3),
+        (256, 4),
+        (260, 4),
+    ],
 )
 def test_attention_head_transitions(config, channels, heads):
     assert replace(config, channels=channels).n_heads == heads
@@ -87,13 +110,22 @@ def test_clip_range_accepts_positive_reals(config, value):
 
 @pytest.mark.parametrize(
     ("dimension", "steps", "cap", "stale_epochs"),
-    [(1, 1, 10, 1), (2, 1, 10, 3), (3, 1, 10, 4), (4, 2, 20, 6),
-     (5, 2, 20, 7), (32, 16, 160, 48), (33, 16, 160, 49)],
+    [
+        (1, 1, 10, 1),
+        (2, 1, 10, 3),
+        (3, 1, 10, 4),
+        (4, 2, 20, 6),
+        (5, 2, 20, 7),
+        (32, 16, 160, 48),
+        (33, 16, 160, 49),
+    ],
 )
 def test_dimension_derived_schedule(config, dimension, steps, cap, stale_epochs):
     sized = replace(config, n_dim=dimension)
     assert (sized.mutation_steps, sized.mutation_cap, sized.stale_epochs) == (
-        steps, cap, stale_epochs
+        steps,
+        cap,
+        stale_epochs,
     )
 
 
