@@ -1,0 +1,15 @@
+black
+isort
+ruff
+mypy
+pytest
+pytest-cov
+pytest-xdist
+chex
+absl-py
+numpy
+scipy
+jax==0.10.2
+optax==0.2.8
+matplotlib
+nfm @ git+https://github.com/francescoshox/NormalizingFlowMaps.git@af456b1242ae29e88348cde789136db407340ec3

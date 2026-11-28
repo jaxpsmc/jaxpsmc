@@ -23,3 +23,6 @@ extend-immutable-calls = [
 [lint.per-file-ignores]
 "jaxpsmc/student_jax.py" = ["E402"]
 "tests/**/*.py" = ["E402"]
+
+[lint.isort]
+known-third-party = ["nfm"]
