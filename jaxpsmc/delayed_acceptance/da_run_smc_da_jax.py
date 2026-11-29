@@ -188,7 +188,10 @@ def _step_mutated_particles_jax(
         "bisect_steps",
         "trim_ess",
         "sampling_mode",
+        "stratification",
         "mutation_fn",
+        "use_delayed_acceptance",
+        "loglike_approx_single_fn",
         "diagnostic_observables",
         "loglike_single_fn",
         "logprior_fn",
@@ -213,10 +216,13 @@ def smc_da_step_jax(
     bisect_steps: int,
     trim_ess: float,
     sampling_mode: str = "truncated_persistent",
+    stratification: str = "off",
     flow: Any = None,
     diagnostic_observables: Callable | None = None,
     scaler_cfg: Mapping[str, Array],
     scaler_masks: Mapping[str, Array],
+    use_delayed_acceptance: bool | None = None,
+    loglike_approx_single_fn: Callable | None = None,
     mutation_fn: Callable[
         ..., tuple[Array, dict[str, Array], dict[str, Array]]
     ] = mutate,
@@ -286,6 +292,10 @@ def smc_da_step_jax(
         scaler configuration passed to the mutation function.
     scaler_masks:
         scaler masks passed to the mutation function.
+    use_delayed_acceptance:
+        Select two-stage mutation. None preserves the settings of a supplied mutation_fn.
+    loglike_approx_single_fn:
+        Scalar surrogate required when use_delayed_acceptance is True.
     mutation_fn:
         mutation function used after resampling.
         It must return an updated key, mutated particles, and info.
@@ -299,6 +309,16 @@ def smc_da_step_jax(
     Tuple[SMCDACarry, SMCDAStepStats]:
         updated carry and diagnostic statistics for this SMC-DA step.
     """
+    if use_delayed_acceptance and loglike_approx_single_fn is None:
+        raise ValueError("Delayed acceptance requires loglike_approx_single_fn.")
+    da_options = (
+        {}
+        if use_delayed_acceptance is None
+        else {
+            "use_delayed_acceptance": use_delayed_acceptance,
+            "loglike_approx_single_fn": loglike_approx_single_fn,
+        }
+    )
     adaptive = isinstance(carry, AdaptiveSMCDACarry)
     if isinstance(carry, AdaptiveSMCDACarry):
         refresh, adaptive_steps, adaptive_cap = adaptive_flow_policy(
@@ -406,6 +426,7 @@ def smc_da_step_jax(
                 key=key_c,
                 n_active=n_active,
                 method_code=resample_code,
+                stratification=stratification,
                 reset_weights=True,
             )
 
@@ -437,6 +458,7 @@ def smc_da_step_jax(
                 n_max=adaptive_cap if adaptive else n_mutation_max_steps,
                 n_steps=adaptive_steps if adaptive else n_mutation_steps,
                 condition=None,
+                **da_options,
                 **(
                     {"collect_diagnostics": True}
                     if diagnostic_observables is not None
@@ -509,7 +531,7 @@ def smc_da_step_jax(
                 AdaptiveSMCDACarry(
                     carry_next, fit._replace(diagnostics=op.fit.diagnostics)
                 )
-                if adaptive
+                if isinstance(op, AdaptiveSMCDACarry)
                 else carry_next
             ), stats
 
@@ -593,8 +615,11 @@ def smc_da_step_jax(
         "bins",
         "bisect_steps",
         "sampling_mode",
+        "stratification",
         "trim_ess",
         "mutation_fn",
+        "use_delayed_acceptance",
+        "loglike_approx_single_fn",
         "diagnostic_observables",
         "loglike_single_fn",
         "logprior_fn",
@@ -620,10 +645,13 @@ def run_smc_da_scan_jax(
     bisect_steps: int,
     trim_ess: float,
     sampling_mode: str = "truncated_persistent",
+    stratification: str = "off",
     flow: Any = None,
     diagnostic_observables: Callable | None = None,
     scaler_cfg: Mapping[str, Array],
     scaler_masks: Mapping[str, Array],
+    use_delayed_acceptance: bool | None = None,
+    loglike_approx_single_fn: Callable | None = None,
     mutation_fn: Callable[
         ..., tuple[Array, dict[str, Array], dict[str, Array]]
     ] = mutate,
@@ -686,6 +714,10 @@ def run_smc_da_scan_jax(
         scaler configuration passed to the mutation function.
     scaler_masks:
         scaler masks passed to the mutation function.
+    use_delayed_acceptance:
+        Select two-stage mutation. None preserves the settings of a supplied mutation_fn.
+    loglike_approx_single_fn:
+        Scalar surrogate required when use_delayed_acceptance is True.
     mutation_fn:
         mutation function used after resampling.
         It must return an updated key, mutated particles, and info.
@@ -740,10 +772,13 @@ def run_smc_da_scan_jax(
             bisect_steps=bisect_steps,
             trim_ess=trim_ess,
             sampling_mode=sampling_mode,
+            stratification=stratification,
             flow=flow,
             scaler_cfg=scaler_cfg,
             scaler_masks=scaler_masks,
             mutation_fn=mutation_fn,
+            use_delayed_acceptance=use_delayed_acceptance,
+            loglike_approx_single_fn=loglike_approx_single_fn,
             diagnostic_observables=diagnostic_observables,
             loglike_single_fn=loglike_single_fn,
             logprior_fn=logprior_fn,

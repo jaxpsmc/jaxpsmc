@@ -6,6 +6,9 @@
 The implementation is based on a Sequential Monte Carlo construction: it represents the target distribution by a set of weighted particles, introduces a sequence of intermediate distributions between prior and posterior, and applies reweighting, resampling, and mutation to control weight degeneracy while transporting the particle population toward the posterior.
 
 
+
+
+
 ## How the sampler works
 
 For parameters $x$, prior density $p(x)$, and likelihood $L(x)$, the sampler follows a sequence of **tempered distributions**
@@ -23,6 +26,10 @@ Each SMC stage has three operations.
 2. **Resampling.** Multinomial or systematic resampling draws an active population from the weighted particles. Particles with larger weights are more likely to be selected, and a particle may be selected more than once.
 3. **Mutation.** Markov chain Monte Carlo moves update the active particles at the new temperature. The mutation kernel determines how proposals are generated. A Metropolis–Hastings acceptance rule accounts for the tempered target, the proposal geometry, and any change of coordinates.
 
+
+
+
+
 ## Persistent and truncated persistent sampling
 
 The **particle history** contains populations recorded at earlier stages. The **active population** consists of the particles moved by the mutation kernel at the current stage. The sampling mode determines which historical particles contribute to fitting the proposal geometry and resampling the next active population.
@@ -33,6 +40,11 @@ The **particle history** contains populations recorded at earlier stages. The **
 | `truncated_persistent` | reweights the history, trims low-weight entries using an ESS-based criterion, and retains up to `keep_max` of the highest-weight entries. It renormalizes their weights before geometry fitting and resampling. |
 
 Truncation bounds the number of particles used **after reweighting**. Selection depends on current importance weight, so a particle generated early in the run can remain influential at later temperatures.
+
+
+
+
+
 
 ## Mutation kernels
 
@@ -45,6 +57,36 @@ Truncation bounds the number of particles used **after reweighting**. Selection 
 | `dili_pcn` | Constructs a likelihood-informed subspace from a weighted average of local likelihood-curvature matrices. It estimates particle variability within that subspace and applies a separate pCN move in the complement. |
 
 The difference between `li_pcn` and `dili_pcn`: direction with large particle variance may be weakly constrained by the data, but direction with strong likelihood curvature may have small posterior variance. The empirical kernel identifies directions from **particle spread**, while the DILI kernel uses **likelihood curvature** to select its subspace.
+
+
+
+
+
+
+### Resampling
+
+`jaxpsmc` resamples weighted particles to select them for the next mutation stage. The three methods differ in how they draw next sample from the cumulative particle weights.
+
+| Configuration | Ancestor selection |
+|---|---|
+| `--stratification off --resample mult` | Multinomial resampling draws each ancestor independently with probability equal to its normalized particle weight. |
+| `--stratification off --resample syst` | Systematic resampling draws one random offset and uses it to place equally spaced points along the cumulative weight interval. |
+| `--stratification on` | Likelihood-ordered stratified resampling sorts particles by cached log likelihood, divides the cumulative weight interval into equal-width strata, and draws one independent uniform point in each stratum. |
+
+For any positive increment in inverse temperature, sorting particles by log likelihood also sorts their incremental likelihood factors because
+
+$$
+g_i = \exp\!\left(\Delta\beta\,\ell_i\right),
+\qquad \Delta\beta > 0,
+$$
+
+where $\ell_i$ is the cached log likelihood of particle $i$.
+
+For a fixed weighted particle set, ordering with stratified resampling minimizes the conditional variance of the resampled mean of these factors within the paper’s class of unbiased resampling schemes with independent ancestor draws. Systematic resampling uses a shared offset, so its relative performance and the effect on the final log-evidence estimate remain empirical questions.
+
+
+
+
 
 ## Delayed acceptance
 
@@ -68,6 +110,8 @@ For example, `pcn` with CDFlow first maps particles into learned coordinates and
 
 
 
+
+
 ## JAX implementation
 
 The sampler uses JAX array operations, just-in-time compilation, and vectorization for particle computations on CPU and GPU. Automatic differentiation also supplies the optional curvature calculations for DILI-pCN. [JAX documentation](https://docs.jax.dev/en/latest/notebooks/thinking_in_jax.html)
@@ -76,3 +120,8 @@ The sampler uses JAX array operations, just-in-time compilation, and vectorizati
 
 - **Core sampler** — SMC algorithms, particle history, mutation kernels, delayed acceptance. [jaxpsmc/jaxpsmc](https://github.com/jaxpsmc/jaxpsmc)
 - **Sampling examples** — synthetic benchmarks, numerical experiments, and gravitational-wave inference examples. [jaxpsmc/jaxpsmc-sampling_examples](https://github.com/jaxpsmc/jaxpsmc-sampling_examples)
+
+
+
+
+

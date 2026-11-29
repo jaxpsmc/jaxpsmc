@@ -17,11 +17,18 @@ RUN_PYTHON = $(if $(wildcard $(VENV_PYTHON)),$(VENV_PYTHON),$(PYTHON))
 .DEFAULT_GOAL := lint
 .PHONY: install uninstall check-venv fmt lint ruff codestyle type test check
 
-install:
+# Install directly so branch switches need only this Makefile.
+install: $(VENV_PYTHON)
+	@$(VENV_PYTHON) -c "import sys; sys.exit(0) if sys.version_info >= (3, 12) else sys.exit('Error: Python 3.12 or newer is required for the full NFM test suite.')"
+	$(VENV_PYTHON) -m pip install --upgrade pip
+	$(VENV_PYTHON) -m pip install $(PIP_INSTALL_ARGS) \
+		black isort ruff mypy pytest pytest-cov pytest-xdist chex absl-py numpy scipy jax==0.10.2 optax==0.2.8 matplotlib \
+		"nfm @ git+https://github.com/francescoshox/NormalizingFlowMaps.git@af456b1242ae29e88348cde789136db407340ec3"
+
+# GNU Make runs this recipe only when the venv interpreter is missing.
+$(VENV_PYTHON):
 	@$(PYTHON) -c "import sys; sys.exit(0) if sys.version_info >= (3, 12) else sys.exit('Error: Python 3.12 or newer is required for the full NFM test suite.')"
 	$(PYTHON) -m venv $(VENV)
-	$(VENV_PYTHON) -m pip install --upgrade pip
-	$(VENV_PYTHON) -m pip install $(PIP_INSTALL_ARGS) -r requirements-dev.txt
 
 uninstall:
 	@$(PYTHON) -c "import shutil; shutil.rmtree('$(VENV)', ignore_errors=True)"

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from math import isfinite
 from typing import Any, Protocol
 
 import jax
@@ -544,6 +545,7 @@ class SamplerConfigJAX:
 
     # evidence option
     enable_flow_evidence: bool = False
+    stratification: str = "off"
 
     def __post_init__(self):
         """
@@ -568,6 +570,21 @@ class SamplerConfigJAX:
         ValueError:
             raised when dimensions or particle counts are invalid.
         """
+        if self.delayed_acceptance:
+            if not self.preconditioned:
+                raise ValueError(
+                    "Delayed acceptance requires mutation. Enable preconditioned mutation."
+                )
+            if not (
+                0 < self.da_c_const <= 1
+                and isfinite(self.da_d_const)
+                and self.da_d_const > 1
+            ):
+                raise ValueError(
+                    "Delayed acceptance requires 0 < c <= 1 and finite d > 1."
+                )
+        if self.stratification not in ("off", "on"):
+            raise ValueError("stratification must be 'on' or 'off'")
         # require positive dimensions and particle counts
         if self.n_active <= 0 or self.n_effective <= 0 or self.n_dim <= 0:
             raise ValueError("n_dim, n_active, n_effective must be positive.")
@@ -1182,10 +1199,6 @@ def make_run_fn(
         """
         Converts the approximate likelihood output into a scalar array.
 
-        If no approximate likelihood is provided, the wrapper uses
-        the full likelihood value. This fallback is convenient,
-        but it removes the computational benefit of delayed acceptance.
-
         Parameters:
         -----------
         x:
@@ -1196,9 +1209,11 @@ def make_run_fn(
         Array:
             scalar approximate log-likelihood.
         """
-        if loglike_approx_single_fn is None:
-            return loglike_wrapped(x)[0]
+        if not cfg.delayed_acceptance:
+            return jnp.zeros((), dtype=x.dtype)
 
+        if loglike_approx_single_fn is None:
+            raise ValueError("Delayed acceptance requires loglike_approx_single_fn.")
         out = loglike_approx_single_fn(x)
         if isinstance(out, tuple) and len(out) == 2:
             ll, _ = out
@@ -1718,6 +1733,7 @@ def make_run_fn(
                     key=key_c,
                     n_active=n_active,
                     method_code=res_code_i32,
+                    stratification=cfg.stratification,
                     reset_weights=True,
                 )
 

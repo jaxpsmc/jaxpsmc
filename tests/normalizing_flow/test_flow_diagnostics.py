@@ -207,7 +207,13 @@ def test_fit_stats_matches_weighted_split_and_streamed_holdout(count, old_fitted
         _assert_close(result[field], value, err_msg=field)
 
 
-def test_mutation_stats_rebuild_ratios_and_aggregate_audit_fields():
+@pytest.mark.parametrize(
+    ("delayed", "nonfinite_on_exact_row"),
+    [(False, False), (True, False), (True, True)],
+)
+def test_mutation_stats_rebuild_ratios_and_aggregate_audit_fields(
+    delayed, nonfinite_on_exact_row
+):
     u = np.arange(20, dtype=np.float32).reshape(10, 2) / 10
     step = np.array([0.25, -0.5], dtype=np.float32)
     proposal = u + step
@@ -236,7 +242,7 @@ def test_mutation_stats_rebuild_ratios_and_aggregate_audit_fields():
     stage = expected.copy()
     stage[1] -= 0.5
     accepted = jnp.array(
-        [True, False, True, False, False, False, False, False, True, False]
+        [True, False, True, False, False, False, True, False, False, False]
     )
     eligible = jnp.arange(10) != 9
     preaccepted = jnp.arange(10) < 7
@@ -244,51 +250,52 @@ def test_mutation_stats_rebuild_ratios_and_aggregate_audit_fields():
     previous = jnp.array(
         [2, 1, 2, 1, 1, 0, 0.25, 2, 1, 0.1, 0.1, 0.02, 0.05], dtype=jnp.float32
     )
-    for delayed in (False, True):
-        audited_kernel = kernel.copy()
-        if delayed:
-            audited_kernel[7] = np.inf
-        actual = jax.jit(
-            lambda da, ratios: diag.mutation_stats(
-                previous,
-                accepted,
-                eligible,
-                preaccepted,
-                da,
-                stage,
-                u,
-                proposal,
-                theta,
-                proposed,
-                target,
-                proposed_target,
-                reference,
-                ratios,
-                flow,
-                condition,
-            )
-        )(delayed, audited_kernel)
-        expected_totals = np.asarray(previous[:9]) + np.array(
-            [
-                10,
-                3,
-                9,
-                9 * delayed,
-                7,
-                1,
-                3 * (step @ step),
-                7,
-                int(delayed),
-            ]
+    audited_kernel = kernel.copy()
+    if delayed:
+        audited_kernel[7] = np.inf  # Screened out before exact evaluation.
+    if nonfinite_on_exact_row:
+        audited_kernel[6] = np.inf  # Passed screening and must be audited.
+    actual = jax.jit(
+        lambda da, ratios: diag.mutation_stats(
+            previous,
+            accepted,
+            eligible,
+            preaccepted,
+            da,
+            stage,
+            u,
+            proposal,
+            theta,
+            proposed,
+            target,
+            proposed_target,
+            reference,
+            ratios,
+            flow,
+            condition,
         )
-        expected_maxima = [
-            np.inf if delayed else 0.25,
-            0.5 if delayed else 0.1,
-            0.02,
-            0.125,
+    )(delayed, audited_kernel)
+    expected_totals = np.asarray(previous[:9]) + np.array(
+        [
+            10,
+            3,
+            7 if delayed else 9,  # Exact likelihood rows.
+            9 * delayed,  # Surrogate likelihood rows.
+            7,
+            1,
+            3 * (step @ step),
+            6 if delayed else 7,  # Walkers audited with finite targets.
+            int(nonfinite_on_exact_row),
         ]
-        assert actual.shape == (len(diag.MUT_FIELDS),)
-        _assert_close(actual, np.r_[expected_totals, expected_maxima])
+    )
+    expected_maxima = [
+        np.inf if nonfinite_on_exact_row else 0.25,
+        0.5 if delayed else 0.1,
+        0.02,
+        0.125,
+    ]
+    assert actual.shape == (len(diag.MUT_FIELDS),)
+    _assert_close(actual, np.r_[expected_totals, expected_maxima])
 
 
 def test_stage_stats_population_order_history_weight_and_regions():
