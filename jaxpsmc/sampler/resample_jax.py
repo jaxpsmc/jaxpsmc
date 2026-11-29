@@ -13,7 +13,7 @@ from .constants_jax import _ECONVERGED, _EVALUEERR
 #################################################################
 # 2. RESAMPLE
 #################################################################
-@partial(jax.jit, static_argnames=("n_active", "reset_weights"))
+@partial(jax.jit, static_argnames=("n_active", "reset_weights", "stratification"))
 def resample_particles_jax(
     current_particles,
     *,
@@ -21,12 +21,14 @@ def resample_particles_jax(
     n_active: int,
     method_code: jnp.int32,
     reset_weights: bool = True,
+    stratification: str = "off",
 ):
     """
     Resamples particles from the current weighted particle set.
 
     The function draws n_active particles according to their weights.
-    It supports multinomial resampling and systematic resampling.
+    With stratification="on", draw independent stratified ancestors in
+    cached log-likelihood order. With "off", use method_code.
     After resampling, weights can be reset to a uniform distribution.
 
     Parameters:
@@ -135,12 +137,32 @@ def resample_particles_jax(
         )
         return idx.astype(jnp.int32), status.astype(jnp.int32), key_out
 
-    # select resampling method from integer code
-    idx, status, key_out = lax.switch(
-        method_code.astype(jnp.int32),
-        (_multinomial, _systematic),
-        (key, w),
-    )
+    # This switch is static so ordinary runs compile without a sort.
+    if stratification == "on":
+        logl = jnp.asarray(current_particles["logl"])
+        order = jnp.argsort(logl, stable=True)
+        ordered_weights = w[order]
+        cdf = jnp.cumsum(ordered_weights)
+        total = cdf[-1]
+        valid = (jnp.all(jnp.isfinite(w) & (w >= 0))
+                 & jnp.isfinite(total) & (total > 0)
+                 & ~jnp.any((w > 0) & jnp.isnan(logl)))
+        cdf = cdf / jnp.where(valid, total, 1)
+        key_out, subkey = jax.random.split(key)
+        offsets = jax.random.uniform(subkey, (n_active,), dtype=w.dtype)
+        positions = (jnp.arange(n_active, dtype=w.dtype) + offsets) / n_active
+        # Guard against rounding to one and skip zero-weight CDF plateaus.
+        upper = jnp.nextafter(jnp.asarray(1, w.dtype), jnp.asarray(0, w.dtype))
+        slots = jnp.searchsorted(cdf, jnp.minimum(positions, upper), side="right")
+        ancestors = order[jnp.minimum(slots, n_total - 1)]
+        idx = jnp.where(valid, ancestors, jnp.arange(n_active, dtype=jnp.int32) % n_total)
+        status = jnp.where(valid, _ECONVERGED, _EVALUEERR)
+    elif stratification == "off":
+        idx, status, key_out = lax.switch(
+            method_code.astype(jnp.int32), (_multinomial, _systematic), (key, w)
+        )
+    else:
+        raise ValueError("stratification must be 'on' or 'off'")
 
     # gather resampled particle arrays
     u_out = jnp.take(current_particles["u"], idx, axis=0)
