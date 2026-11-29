@@ -200,8 +200,9 @@ def mutation_stats(
     )(proposed_theta[:n])
     expected = new - old
     # A proposal outside target support legitimately has a minus-infinite log ratio.
+    exact_mask = jnp.where(da, preaccepted, eligible)
     supported = (
-        eligible[:n] & jnp.isfinite(proposed_target[:n]) & jnp.isfinite(target[:n])
+        exact_mask[:n] & jnp.isfinite(proposed_target[:n]) & jnp.isfinite(target[:n])
     )
     residual = jnp.abs(expected - kernel_ratio[:n])
     da_error = jnp.where(da, jnp.abs(stage_ratio[:n] - expected), 0)
@@ -214,7 +215,7 @@ def mutation_stats(
         [
             len(u),
             accepted.sum(),
-            eligible.sum(),
+            exact_mask.sum(),
             da * eligible.sum(),
             preaccepted.sum(),
             invalid.sum(),

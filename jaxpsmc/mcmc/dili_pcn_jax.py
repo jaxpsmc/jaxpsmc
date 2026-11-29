@@ -6,14 +6,15 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from ..delayed_acceptance.da_conservative_damh_jax import (
-    conservative_damh_step_jax,
+from ..delayed_acceptance.screened_likelihood import (
+    masked_evaluate,
+    mutation_decision,
 )
-from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from ..scaler_jax import (
     apply_boundary_conditions_x_jax,
     inverse_jax,
 )
+from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from .flow_jax import _flow_theta_to_u_jax, _flow_u_to_theta_jax
 
 Array = jax.Array
@@ -423,8 +424,6 @@ def dili_pcn_jax(
     calls0 = jnp.asarray(0, dtype=jnp.int32)
     accept0 = jnp.asarray(0.0, dtype=dtype)
     done0 = jnp.asarray(False)
-    # template blob used when a likelihood evaluation is skipped
-    blob_template = jnp.zeros_like(blobs[0])
 
     def _prior_or_neginf(xi: Array, ok: Array) -> Array:
         """
@@ -454,177 +453,22 @@ def dili_pcn_jax(
             xi,
         )
 
-    def _like_or_neginf(xi: Array, ok: Array) -> tuple[Array, Array]:
-        """
-        Evaluates exact likelihood for one particle, or returns ``-inf``.
+    def approx_fn(xi):
+        return jnp.asarray(loglike_approx_fn(xi), dtype=xi.dtype)
 
-        Exact likelihood is evaluated only for valid proposed particles.
-        Invalid particles receive ``-inf`` likelihood and a zero-like blob.
-
-        Parameters
-        ----------
-        xi:
-            One proposed particle in x-space, shape ``(D,)``.
-        ok:
-            Boolean scalar showing whether the likelihood should be evaluated.
-
-        Returns
-        -------
-        Tuple[Array, Array]:
-            Exact log-likelihood value and blob output.
-        """
-
-        # evaluate exact likelihood only when proposed point is valid
-        def _do(z: Array) -> tuple[Array, Array]:
-            """
-            Runs exact likelihood function for one valid particle.
-
-            Parameters
-            ----------
-            z:
-                One valid particle in x-space.
-
-            Returns
-            -------
-            Tuple[Array, Array]:
-                Exact log-likelihood value and blob output.
-            """
-            ll, bb = loglike_fn(z)
-            return ll, bb
-
-        # if invalid, return -inf likelihood and an empty blob
-        def _skip(z: Array) -> tuple[Array, Array]:
-            """
-            Returns fallback likelihood output for an invalid particle.
-
-            Parameters
-            ----------
-            z:
-                Unused invalid particle.
-
-            Returns
-            -------
-            Tuple[Array, Array]:
-                ``-inf`` likelihood and a zero-like blob.
-            """
-            return jnp.asarray(-jnp.inf, dtype=xi.dtype), blob_template
-
-        return jax.lax.cond(ok, _do, _skip, xi)
-
-    def _approx_or_neginf(xi: Array, ok: Array) -> Array:
-        """
-        Evaluates approximate likelihood for one particle, or returns ``-inf``.
-
-        This is used for delayed acceptance. It keeps invalid particles out
-        of the surrogate likelihood ratio.
-
-        Parameters
-        ----------
-        xi:
-            One proposed particle in x-space, shape ``(D,)``.
-        ok:
-            Boolean scalar showing whether approximate likelihood should be
-            evaluated.
-
-        Returns
-        -------
-        Array:
-            Approximate log-likelihood value, or ``-inf``.
-        """
-
-        # evaluate approximate likelihood only when needed and valid
-        def _do(z: Array) -> Array:
-            """
-            Runs approximate likelihood function for one valid particle.
-
-            Parameters
-            ----------
-            z:
-                One valid particle in x-space.
-
-            Returns
-            -------
-            Array:
-                Approximate log-likelihood value.
-            """
-            return jnp.asarray(loglike_approx_fn(z), dtype=xi.dtype)
-
-        def _skip(z: Array) -> Array:
-            """
-            Returns fallback approximate likelihood for an invalid particle.
-
-            Parameters
-            ----------
-            z:
-                Unused invalid particle.
-
-            Returns
-            -------
-            Array:
-                ``-inf`` approximate likelihood.
-            """
-            return jnp.asarray(-jnp.inf, dtype=xi.dtype)
-
-        return jax.lax.cond(ok, _do, _skip, xi)
-
-    # current particles are valid only if both prior and likelihood are finite
     finite_current = jnp.isfinite(logp) & jnp.isfinite(logl)
 
-    def _init_approx(_):
-        """
-        Initializes surrogate likelihood values for current particles.
-        Branch is used when delayed acceptance is enabled.
-
-        Parameters
-        ----------
-        _:
-            Unused operand required by ``jax.lax.cond``.
-
-        Returns
-        -------
-        Array:
-            Approximate log-likelihood values for current particles, shape ``(N,)``.
-        """
-        # initialize surrogate likelihood values for current particles
-        return jax.vmap(_approx_or_neginf, in_axes=(0, 0), out_axes=0)(
-            x,
-            finite_current,
-        )
-
-    def _zero_approx(_):
-        """
-        Returns dummy surrogate likelihood values.
-        Branch is used when delayed acceptance is disabled.
-
-        Parameters
-        ----------
-        _:
-            Unused operand required by ``jax.lax.cond``.
-
-        Returns
-        -------
-        Array:
-            Zero array with the same shape as ``logl``.
-        """
-        # if delayed acceptance is disabled, these values are unused
-        return jnp.zeros_like(logl)
-
-    # store current approximate likelihood values for DA
     logl_approx0 = jax.lax.cond(
-        jnp.asarray(use_delayed_acceptance),
-        _init_approx,
-        _zero_approx,
-        operand=None,
+        use_delayed_acceptance,
+        lambda _: masked_evaluate(approx_fn, x, finite_current, jnp.full_like(logl, -jnp.inf)),
+        lambda _: jnp.zeros_like(logl),
+        None,
     )
 
-    # carry object for lax.while_loop
     audit = None
     if collect_diagnostics:
-        audit = (
-            jnp.zeros(len(MUT_FIELDS), u.dtype)
-            .at[3]
-            .set(use_delayed_acceptance * finite_current.sum())
-        )
+        audit = jnp.zeros(len(MUT_FIELDS), u.dtype).at[3].set(
+            use_delayed_acceptance * finite_current.sum())
     carry0 = (
         key,
         u,
@@ -671,7 +515,7 @@ def dili_pcn_jax(
             Boolean scalar. True means another mutation step should run.
         """
         # continue while iterating
-        _, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _ = carry
+        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _) = carry
         return (i < jnp.asarray(n_max, dtype=i.dtype)) & (~done)
 
     def body_fn(carry):
@@ -773,63 +617,6 @@ def dili_pcn_jax(
         # proposal is valid for likelihood evaluation only if its prior is finite
         finite1 = finite0 & jnp.isfinite(logp_prime)
 
-        # evaluate exact likelihood for valid proposed points
-        logl_prime, blobs_prime = jax.vmap(
-            _like_or_neginf,
-            in_axes=(0, 0),
-            out_axes=(0, 0),
-        )(x_prime, finite1)
-
-        # count exact likelihood evaluations
-        calls = calls + jnp.sum(finite1.astype(jnp.int32), dtype=jnp.int32)
-
-        def _eval_approx_prime(_):
-            """
-            Evaluates approximate likelihoods for proposed particles.
-
-            This branch is used when delayed acceptance is enabled.
-
-            Parameters
-            ----------
-            _:
-                Unused operand required by ``jax.lax.cond``.
-
-            Returns
-            -------
-            Array:
-                Approximate log-likelihood values for proposed particles, shape ``(N,)``.
-            """
-            # evaluate approximate likelihood for proposed particles
-            return jax.vmap(_approx_or_neginf, in_axes=(0, 0), out_axes=0)(
-                x_prime,
-                finite1,
-            )
-
-        def _zero_approx_prime(_):
-            """
-            Returns dummy approximate likelihoods for proposed particles.
-            Branch is used when delayed acceptance is disabled.
-
-            Parameters
-            ----------
-            _:
-                Unused operand required by ``jax.lax.cond``.
-
-            Returns
-            -------
-            Array:
-                Zero array with the same shape as ``logl_prime``.
-            """
-            # if DA is disabled, approximate likelihood values are unused
-            return jnp.zeros_like(logl_prime)
-
-        # proposed approximate likelihood values for DA
-        logl_approx_prime = jax.lax.cond(
-            jnp.asarray(use_delayed_acceptance),
-            _eval_approx_prime,
-            _zero_approx_prime,
-            operand=None,
-        )
 
         # compute Gaussian reference density correction for asymmetry
         log_ref = _standard_normal_log_reference(theta, mu)
@@ -844,110 +631,21 @@ def dili_pcn_jax(
         )
 
         # full MH ratio uses exact likelihood
-        log_ratio_full = beta * (logl_prime - logl) + shared_terms
-        # surrogate ratio uses approximate likelihood
-        log_ratio_surrogate = beta * (logl_approx_prime - logl_approx) + shared_terms
-
-        def _mh_accept(_):
-            """
-            Performs standard Metropolis-Hastings acceptance step.
-
-            Parameters
-            ----------
-            _:
-                Unused operand required by ``jax.lax.cond``.
-
-            Returns
-            -------
-            Tuple[Array, Array]:
-                Boolean acceptance mask, shape ``(N,)``, and mean acceptance probability.
-            """
-            # standard Metropolis-Hastings acceptance step
-            log_alpha = log_ratio_full
-            alpha = jnp.exp(jnp.minimum(jnp.asarray(0.0, dtype=dtype), log_alpha))
-            # treat NaN acceptance probabilities as rejection
-            alpha = jnp.where(jnp.isnan(alpha), jnp.asarray(0.0, dtype=dtype), alpha)
-            # draw one uniform random number per walker
-            u_rand = jax.random.uniform(k_unif, shape=(n_walkers,), dtype=dtype)
-            accept_mask = u_rand < alpha
-            # store mean acceptance probability as the adaptation signal
-            accept_value = jnp.mean(alpha)
-            return (
-                accept_mask,
-                accept_value,
-                jnp.zeros_like(accept_mask),
-                log_ratio_full,
-            )
-
-        def _da_accept(_):
-            """
-            Performs conservative delayed-acceptance MH step.
-
-            This branch uses surrogate ratio, the full ratio, and the
-            covariance-based proposal-distance correction.
-
-            Parameters
-            ----------
-            _:
-                Unused operand required by ``jax.lax.cond``.
-
-            Returns
-            -------
-            Tuple[Array, Array]:
-                Boolean acceptance mask, shape ``(N,)``, and mean delayed-acceptance
-                probability.
-            """
-            # conservative delayed-acceptance MH step
-            # uses both surrogate and full ratios plus proposal-distance control
-            da = conservative_damh_step_jax(
-                key=k_unif,
-                new_particles=theta_prime,
-                old_particles=theta,
-                cov=dili_cov_ref,
-                log_ratio_surrogate=log_ratio_surrogate,
-                log_ratio_full=log_ratio_full,
-                c_const=da_c_const,
-                d_const=da_d_const,
-            )
-            return (
-                da.accept,
-                jnp.mean(da.prob_accept),
-                da.pre_accept,
-                da.log_ratio_stage1 + da.log_ratio_stage2,
-            )
-
-        # choose standard MH or delayed acceptance
-        accept_mask, accept_value, stage_one, stage_ratio = jax.lax.cond(
-            jnp.asarray(use_delayed_acceptance),
-            _da_accept,
-            _mh_accept,
-            operand=None,
+        (logl_prime, blobs_prime, logl_approx_prime, log_ratio_full, accept_mask,
+         accept_value, stage_one, stage_ratio, exact_mask) = mutation_decision(
+            k_unif, x_prime, finite1, loglike_fn, approx_fn, logl, logl_approx, blobs,
+            shared_terms, beta, use_delayed_acceptance, da_c_const, da_d_const,
         )
+        calls = calls + jnp.sum(exact_mask, dtype=jnp.int32)
 
-        # keep proposed theta/u/x only for accepted particles
         if collect_diagnostics:
-
             def reference(z):
-                return -0.5 * jnp.sum((z - mu) ** 2, axis=1)
+                return -.5 * jnp.sum((z-mu)**2, axis=1)
 
-            audit = mutation_stats(
-                audit,
-                accept_mask,
-                finite1,
-                stage_one,
-                use_delayed_acceptance,
-                stage_ratio,
-                u,
-                u_prime,
-                theta,
-                theta_prime,
-                beta * logl + logp + logdetj,
-                beta * logl_prime + logp_prime + logdetj_prime,
-                reference,
-                log_ratio_full,
-                flow,
-                condition,
-            )
+            audit = mutation_stats(audit, accept_mask, finite1, stage_one, use_delayed_acceptance,
+                stage_ratio, u, u_prime, theta, theta_prime, beta*logl + logp + logdetj,
+                beta*logl_prime + logp_prime + logdetj_prime, reference, log_ratio_full,
+                flow, condition)
 
         theta = jnp.where(accept_mask[:, None], theta_prime, theta)
         u = jnp.where(accept_mask[:, None], u_prime, u)
@@ -1058,6 +756,6 @@ def dili_pcn_jax(
         "accept": accept,
         "steps": i,
         "calls": calls,
-        **({"flow_diagnostics": audit} if audit is not None else {}),
+        **({"flow_diagnostics": audit} if collect_diagnostics else {}),
         "proposal_scale": sigma,
     }
