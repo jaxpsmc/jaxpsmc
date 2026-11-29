@@ -8,8 +8,13 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
-from ..normalizing_flow.diagnostics import empty_fit, empty_stage, failed_stage, stage_stats
 from ..geometry.geometry_jax import Geometry, geometry_fit_jax
+from ..normalizing_flow.diagnostics import (
+    empty_fit,
+    empty_stage,
+    failed_stage,
+    stage_stats,
+)
 from ..particles_jax import ParticlesState, ParticlesStep, record_step_jax
 from ..sampler.mutate_jax import mutate
 from ..sampler.persistent_jax import reweight_step_persistent_jax
@@ -306,19 +311,23 @@ def smc_da_step_jax(
     """
     if use_delayed_acceptance and loglike_approx_single_fn is None:
         raise ValueError("Delayed acceptance requires loglike_approx_single_fn.")
-    da_options = {} if use_delayed_acceptance is None else {
-        "use_delayed_acceptance": use_delayed_acceptance,
-        "loglike_approx_single_fn": loglike_approx_single_fn,
-    }
+    da_options = (
+        {}
+        if use_delayed_acceptance is None
+        else {
+            "use_delayed_acceptance": use_delayed_acceptance,
+            "loglike_approx_single_fn": loglike_approx_single_fn,
+        }
+    )
     adaptive = isinstance(carry, AdaptiveSMCDACarry)
-    if adaptive:
+    if isinstance(carry, AdaptiveSMCDACarry):
         refresh, adaptive_steps, adaptive_cap = adaptive_flow_policy(
             carry.fit.flow, carry.smc.state.u.shape[-1]
         )
 
     if not adaptive and flow is None:
         raise ValueError("a fixed-flow scan requires flow")
-    smc = carry.smc if adaptive else carry
+    smc = carry.smc if isinstance(carry, AdaptiveSMCDACarry) else carry
     _key, state, cur, _geom, _n_eff, it = smc
     dtype = state.logl.dtype
 
@@ -330,7 +339,9 @@ def smc_da_step_jax(
         n_active=n_active_i32,
     ) & (it < jnp.asarray(n_outer_max_steps, dtype=it.dtype))
 
-    def do_step(op: SMCDACarry | AdaptiveSMCDACarry) -> tuple[SMCDACarry | AdaptiveSMCDACarry, SMCDAStepStats]:
+    def do_step(
+        op: SMCDACarry | AdaptiveSMCDACarry,
+    ) -> tuple[SMCDACarry | AdaptiveSMCDACarry, SMCDAStepStats]:
         """
         Performs one active SMC update.
 
@@ -347,7 +358,7 @@ def smc_da_step_jax(
         Tuple[SMCDACarry, SMCDAStepStats]:
             updated carry and active step statistics.
         """
-        current = op.smc if adaptive else op
+        current = op.smc if isinstance(op, AdaptiveSMCDACarry) else op
         key_c, state_c, cur_c, geom_c, n_eff_c, it_c = current
 
         sampling_mode_l = str(sampling_mode).lower()
@@ -373,14 +384,18 @@ def smc_da_step_jax(
             trim_ess=trim_ess,
         )
 
-        if adaptive:
+        if isinstance(op, AdaptiveSMCDACarry):
             key_c, fit_key = jax.random.split(key_c)
             incoming_fit = op.fit
             if diagnostic_observables is not None:
                 incoming_fit = incoming_fit._replace(diagnostics=empty_fit(dtype))
             fit = refresh(
-                incoming_fit, cur_rw["u"], cur_rw["weights"], fit_key,
-                iteration=state_c.t + 1, beta=cur_rw["beta"],
+                incoming_fit,
+                cur_rw["u"],
+                cur_rw["weights"],
+                fit_key,
+                iteration=state_c.t + 1,
+                beta=cur_rw["beta"],
                 n_active=n_active,
             )
         stage_flow = fit.flow if adaptive else flow
@@ -389,7 +404,11 @@ def smc_da_step_jax(
             transform = stage_flow.bijection.transform_and_log_det
             if adaptive:
                 theta_keep = transform_flow_history(
-                    stage_flow, cur_rw["u"], sampling_mode_l, state_c.t, state_c.u.shape[1]
+                    stage_flow,
+                    cur_rw["u"],
+                    sampling_mode_l,
+                    state_c.t,
+                    state_c.u.shape[1],
                 )
             else:
                 theta_keep, _ = jax.vmap(lambda row: transform(row, None))(cur_rw["u"])
@@ -440,7 +459,11 @@ def smc_da_step_jax(
                 n_steps=adaptive_steps if adaptive else n_mutation_steps,
                 condition=None,
                 **da_options,
-                **({"collect_diagnostics": True} if diagnostic_observables is not None else {}),
+                **(
+                    {"collect_diagnostics": True}
+                    if diagnostic_observables is not None
+                    else {}
+                ),
             )
 
             step = _step_mutated_particles_jax(
@@ -483,9 +506,16 @@ def smc_da_step_jax(
 
             record = None
             if diagnostic_observables is not None:
-                record = stage_stats(diagnostic_observables, state_c, cur_c["beta"], cur_rw,
-                    rs_out, mutated, _info["flow_diagnostics"],
-                    fit.diagnostics if adaptive else empty_fit(dtype))
+                record = stage_stats(
+                    diagnostic_observables,
+                    state_c,
+                    cur_c["beta"],
+                    cur_rw,
+                    rs_out,
+                    mutated,
+                    _info["flow_diagnostics"],
+                    fit.diagnostics if adaptive else empty_fit(dtype),
+                )
             stats = SMCDAStepStats(
                 flow_diagnostics=record,
                 active=jnp.asarray(True),
@@ -497,20 +527,38 @@ def smc_da_step_jax(
                 calls=mutated["calls"],
             )
 
-            return (AdaptiveSMCDACarry(carry_next, fit._replace(diagnostics=op.fit.diagnostics)) if adaptive else carry_next), stats
+            return (
+                AdaptiveSMCDACarry(
+                    carry_next, fit._replace(diagnostics=op.fit.diagnostics)
+                )
+                if isinstance(op, AdaptiveSMCDACarry)
+                else carry_next
+            ), stats
 
-        if adaptive:
-            failed = AdaptiveSMCDACarry(current._replace(key=key_c), fit._replace(diagnostics=op.fit.diagnostics))
+        if isinstance(op, AdaptiveSMCDACarry):
+            failed = AdaptiveSMCDACarry(
+                op.smc._replace(key=key_c),
+                fit._replace(diagnostics=op.fit.diagnostics),
+            )
+
             def stop_stage(_):
                 carry_out, stats = skip_step(failed)
                 if diagnostic_observables is not None:
-                    record = failed_stage(diagnostic_observables, cur_c["x"], cur_rw["beta"], fit.diagnostics)
+                    record = failed_stage(
+                        diagnostic_observables,
+                        cur_c["x"],
+                        cur_rw["beta"],
+                        fit.diagnostics,
+                    )
                     stats = stats._replace(flow_diagnostics=record)
                 return carry_out, stats
+
             return lax.cond(fit.fit_ok, finish_stage, stop_stage, key_c)
         return finish_stage(key_c)
 
-    def skip_step(op: SMCDACarry | AdaptiveSMCDACarry) -> tuple[SMCDACarry | AdaptiveSMCDACarry, SMCDAStepStats]:
+    def skip_step(
+        op: SMCDACarry | AdaptiveSMCDACarry,
+    ) -> tuple[SMCDACarry | AdaptiveSMCDACarry, SMCDAStepStats]:
         """
         Returns the carry unchanged when the sampler is inactive.
 
@@ -527,14 +575,19 @@ def smc_da_step_jax(
         Tuple[SMCDACarry, SMCDAStepStats]:
             unchanged carry and inactive step statistics.
         """
-        _key, _state, cur_c, _geom, _n_eff, _it = op.smc if adaptive else op
+        _key, _state, cur_c, _geom, _n_eff, _it = (
+            op.smc if isinstance(op, AdaptiveSMCDACarry) else op
+        )
         zero_f = jnp.asarray(0.0, dtype=dtype)
         zero_i = jnp.asarray(0, dtype=jnp.int32)
 
         stats = SMCDAStepStats(
             active=jnp.asarray(False),
-            flow_diagnostics=(empty_stage(diagnostic_observables, cur_c["x"])
-                              if diagnostic_observables is not None else None),
+            flow_diagnostics=(
+                empty_stage(diagnostic_observables, cur_c["x"])
+                if diagnostic_observables is not None
+                else None
+            ),
             beta=cur_c["beta"],
             logz=zero_f,
             ess=zero_f,
@@ -545,7 +598,7 @@ def smc_da_step_jax(
 
         return op, stats
 
-    if adaptive:
+    if isinstance(carry, AdaptiveSMCDACarry):
         active = active & carry.fit.fit_ok
     return lax.cond(active, do_step, skip_step, carry)
 

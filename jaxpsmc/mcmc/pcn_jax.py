@@ -10,11 +10,11 @@ from ..delayed_acceptance.screened_likelihood import (
     masked_evaluate,
     mutation_decision,
 )
+from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from ..scaler_jax import (
     apply_boundary_conditions_x_jax,
     inverse_jax,
 )
-from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from .flow_jax import _flow_theta_to_u_jax, _flow_u_to_theta_jax
 
 Array = jax.Array
@@ -267,15 +267,20 @@ def preconditioned_pcn_jax(
 
     logl_approx0 = jax.lax.cond(
         use_delayed_acceptance,
-        lambda _: masked_evaluate(approx_fn, x, finite_current, jnp.full_like(logl, -jnp.inf)),
+        lambda _: masked_evaluate(
+            approx_fn, x, finite_current, jnp.full_like(logl, -jnp.inf)
+        ),
         lambda _: jnp.zeros_like(logl),
         None,
     )
 
     audit = None
     if collect_diagnostics:
-        audit = jnp.zeros(len(MUT_FIELDS), u.dtype).at[3].set(
-            use_delayed_acceptance * finite_current.sum())
+        audit = (
+            jnp.zeros(len(MUT_FIELDS), u.dtype)
+            .at[3]
+            .set(use_delayed_acceptance * finite_current.sum())
+        )
     carry0 = (
         key,
         u,
@@ -324,7 +329,7 @@ def preconditioned_pcn_jax(
             True means another pCN update should run.
         """
         # stop when iteration limit is reached or done becomes True
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _) = carry
+        _, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _ = carry
         return (i < jnp.asarray(n_max, dtype=i.dtype)) & (~done)
 
     def body_fn(carry):
@@ -438,7 +443,6 @@ def preconditioned_pcn_jax(
         )
         finite1 = finite0 & jnp.isfinite(logp_prime)
 
-
         # compute quadratic term for the proposal
         diff_prime = theta_prime - mu
         quad_prime = _quad(diff_prime)
@@ -460,22 +464,63 @@ def preconditioned_pcn_jax(
         )
 
         # full MH ratio
-        (logl_prime, blobs_prime, logl_approx_prime, log_ratio_full, accept_mask,
-         accept_value, stage_one, stage_ratio, exact_mask) = mutation_decision(
-            k_unif, x_prime, finite1, loglike_fn, approx_fn, logl, logl_approx, blobs,
-            shared_terms, beta, use_delayed_acceptance, da_c_const, da_d_const,
+        (
+            logl_prime,
+            blobs_prime,
+            logl_approx_prime,
+            log_ratio_full,
+            accept_mask,
+            accept_value,
+            stage_one,
+            stage_ratio,
+            exact_mask,
+        ) = mutation_decision(
+            k_unif,
+            x_prime,
+            finite1,
+            loglike_fn,
+            approx_fn,
+            logl,
+            logl_approx,
+            blobs,
+            shared_terms,
+            beta,
+            use_delayed_acceptance,
+            da_c_const,
+            da_d_const,
         )
         calls = calls + jnp.sum(exact_mask, dtype=jnp.int32)
 
         if collect_diagnostics:
-            def reference(z):
-                white = jax.scipy.linalg.solve_triangular(chol_cov, (z-mu).T, lower=True)
-                return -.5 * (geom_nu + n_dim) * jnp.log1p(jnp.sum(white**2, axis=0)/geom_nu)
 
-            audit = mutation_stats(audit, accept_mask, finite1, stage_one, use_delayed_acceptance,
-                stage_ratio, u, u_prime, theta, theta_prime, beta*logl + logp + logdetj,
-                beta*logl_prime + logp_prime + logdetj_prime, reference, log_ratio_full,
-                flow, condition)
+            def reference(z):
+                white = jax.scipy.linalg.solve_triangular(
+                    chol_cov, (z - mu).T, lower=True
+                )
+                return (
+                    -0.5
+                    * (geom_nu + n_dim)
+                    * jnp.log1p(jnp.sum(white**2, axis=0) / geom_nu)
+                )
+
+            audit = mutation_stats(
+                audit,
+                accept_mask,
+                finite1,
+                stage_one,
+                use_delayed_acceptance,
+                stage_ratio,
+                u,
+                u_prime,
+                theta,
+                theta_prime,
+                beta * logl + logp + logdetj,
+                beta * logl_prime + logp_prime + logdetj_prime,
+                reference,
+                log_ratio_full,
+                flow,
+                condition,
+            )
 
         theta = jnp.where(accept_mask[:, None], theta_prime, theta)
         u = jnp.where(accept_mask[:, None], u_prime, u)
@@ -588,6 +633,6 @@ def preconditioned_pcn_jax(
         "accept": accept,
         "steps": i,
         "calls": calls,
-        **({"flow_diagnostics": audit} if collect_diagnostics else {}),
+        **({"flow_diagnostics": audit} if audit is not None else {}),
         "proposal_scale": sigma,
     }

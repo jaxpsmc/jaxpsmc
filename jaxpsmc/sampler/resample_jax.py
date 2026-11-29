@@ -144,9 +144,12 @@ def resample_particles_jax(
         ordered_weights = w[order]
         cdf = jnp.cumsum(ordered_weights)
         total = cdf[-1]
-        valid = (jnp.all(jnp.isfinite(w) & (w >= 0))
-                 & jnp.isfinite(total) & (total > 0)
-                 & ~jnp.any((w > 0) & jnp.isnan(logl)))
+        valid = (
+            jnp.all(jnp.isfinite(w) & (w >= 0))
+            & jnp.isfinite(total)
+            & (total > 0)
+            & ~jnp.any((w > 0) & jnp.isnan(logl))
+        )
         cdf = cdf / jnp.where(valid, total, 1)
         key_out, subkey = jax.random.split(key)
         offsets = jax.random.uniform(subkey, (n_active,), dtype=w.dtype)
@@ -155,7 +158,9 @@ def resample_particles_jax(
         upper = jnp.nextafter(jnp.asarray(1, w.dtype), jnp.asarray(0, w.dtype))
         slots = jnp.searchsorted(cdf, jnp.minimum(positions, upper), side="right")
         ancestors = order[jnp.minimum(slots, n_total - 1)]
-        idx = jnp.where(valid, ancestors, jnp.arange(n_active, dtype=jnp.int32) % n_total)
+        idx = jnp.where(
+            valid, ancestors, jnp.arange(n_active, dtype=jnp.int32) % n_total
+        )
         status = jnp.where(valid, _ECONVERGED, _EVALUEERR)
     elif stratification == "off":
         idx, status, key_out = lax.switch(

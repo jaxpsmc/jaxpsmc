@@ -10,11 +10,11 @@ from ..delayed_acceptance.screened_likelihood import (
     masked_evaluate,
     mutation_decision,
 )
+from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from ..scaler_jax import (
     apply_boundary_conditions_x_jax,
     inverse_jax,
 )
-from ..normalizing_flow.diagnostics import MUT_FIELDS, mutation_stats
 from .flow_jax import _flow_theta_to_u_jax, _flow_u_to_theta_jax
 
 Array = jax.Array
@@ -348,7 +348,7 @@ def likelihood_informed_pcn_jax(
     n_walkers, n_dim = u.shape
     dtype = u.dtype
 
-    eigvecs, var_dir, active, cov_ref = _empirical_li_geometry_from_cov(
+    eigvecs, var_dir, active, _cov_ref = _empirical_li_geometry_from_cov(
         geom_cov,
         li_rank=li_rank,
         li_var_floor=li_var_floor,
@@ -388,7 +388,6 @@ def likelihood_informed_pcn_jax(
     accept0 = jnp.asarray(0.0, dtype=dtype)
     done0 = jnp.asarray(False)
 
-
     def _prior_or_neginf(xi: Array, ok: Array) -> Array:
         """
         Evaluates the prior only when the particle is valid.
@@ -422,15 +421,20 @@ def likelihood_informed_pcn_jax(
 
     logl_approx0 = jax.lax.cond(
         use_delayed_acceptance,
-        lambda _: masked_evaluate(approx_fn, x, finite_current, jnp.full_like(logl, -jnp.inf)),
+        lambda _: masked_evaluate(
+            approx_fn, x, finite_current, jnp.full_like(logl, -jnp.inf)
+        ),
         lambda _: jnp.zeros_like(logl),
         None,
     )
 
     audit = None
     if collect_diagnostics:
-        audit = jnp.zeros(len(MUT_FIELDS), u.dtype).at[3].set(
-            use_delayed_acceptance * finite_current.sum())
+        audit = (
+            jnp.zeros(len(MUT_FIELDS), u.dtype)
+            .at[3]
+            .set(use_delayed_acceptance * finite_current.sum())
+        )
     carry0 = (
         key,
         u,
@@ -477,7 +481,7 @@ def likelihood_informed_pcn_jax(
             True means continue the loop.
             False means stop the loop.
         """
-        (_, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _) = carry
+        _, _, _, _, _, _, _, _, _, _, _, _, _, _, i, _, _, done, _ = carry
         return (i < jnp.asarray(n_max, dtype=i.dtype)) & (~done)
 
     def body_fn(carry):
@@ -577,7 +581,6 @@ def likelihood_informed_pcn_jax(
         )
         finite1 = finite0 & jnp.isfinite(logp_prime)
 
-
         log_ref = _li_log_reference(theta, mu, eigvecs, var_dir)
         log_ref_prime = _li_log_reference(theta_prime, mu, eigvecs, var_dir)
 
@@ -588,21 +591,56 @@ def likelihood_informed_pcn_jax(
             + (log_ref - log_ref_prime)
         )
 
-        (logl_prime, blobs_prime, logl_approx_prime, log_ratio_full, accept_mask,
-         accept_value, stage_one, stage_ratio, exact_mask) = mutation_decision(
-            k_unif, x_prime, finite1, loglike_fn, approx_fn, logl, logl_approx, blobs,
-            shared_terms, beta, use_delayed_acceptance, da_c_const, da_d_const,
+        (
+            logl_prime,
+            blobs_prime,
+            logl_approx_prime,
+            log_ratio_full,
+            accept_mask,
+            accept_value,
+            stage_one,
+            stage_ratio,
+            exact_mask,
+        ) = mutation_decision(
+            k_unif,
+            x_prime,
+            finite1,
+            loglike_fn,
+            approx_fn,
+            logl,
+            logl_approx,
+            blobs,
+            shared_terms,
+            beta,
+            use_delayed_acceptance,
+            da_c_const,
+            da_d_const,
         )
         calls = calls + jnp.sum(exact_mask, dtype=jnp.int32)
 
         if collect_diagnostics:
-            def reference(z):
-                return -.5 * jnp.sum(((z-mu) @ eigvecs)**2 / var_dir, axis=1)
 
-            audit = mutation_stats(audit, accept_mask, finite1, stage_one, use_delayed_acceptance,
-                stage_ratio, u, u_prime, theta, theta_prime, beta*logl + logp + logdetj,
-                beta*logl_prime + logp_prime + logdetj_prime, reference, log_ratio_full,
-                flow, condition)
+            def reference(z):
+                return -0.5 * jnp.sum(((z - mu) @ eigvecs) ** 2 / var_dir, axis=1)
+
+            audit = mutation_stats(
+                audit,
+                accept_mask,
+                finite1,
+                stage_one,
+                use_delayed_acceptance,
+                stage_ratio,
+                u,
+                u_prime,
+                theta,
+                theta_prime,
+                beta * logl + logp + logdetj,
+                beta * logl_prime + logp_prime + logdetj_prime,
+                reference,
+                log_ratio_full,
+                flow,
+                condition,
+            )
 
         theta = jnp.where(accept_mask[:, None], theta_prime, theta)
         u = jnp.where(accept_mask[:, None], u_prime, u)
@@ -703,6 +741,6 @@ def likelihood_informed_pcn_jax(
         "accept": accept,
         "steps": i,
         "calls": calls,
-        **({"flow_diagnostics": audit} if collect_diagnostics else {}),
+        **({"flow_diagnostics": audit} if audit is not None else {}),
         "proposal_scale": sigma,
     }
