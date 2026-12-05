@@ -62,6 +62,7 @@ def develop_candidate(
     if worktree.parent != parent.revision:
         raise ValueError("worktree parent does not match the selected candidate")
     worktree.verify(parent.revision)
+    brief = config.prompt + "\n\n" if config.prompt else ""
     evidence = _literature(config)
     context = json.dumps({
         "parent": asdict(parent), "candidate_id": candidate_id, "history": history,
@@ -77,7 +78,7 @@ def develop_candidate(
         "evidence instead of inventing it. Return only JSON with keys mechanism, sources "
         "(array of citations), smc_justification, expected_saving, falsification.\n"
     )
-    reply = run_role(config.agents, "planner", prompt + context + "\nPapers:\n" + evidence,
+    reply = run_role(config.agents, "planner", brief + prompt + context + "\nPapers:\n" + evidence,
                      worktree.path, timeout=timeout)
     worktree.verify(parent.revision)
     record = _record(reply, "mechanism sources smc_justification expected_saving falsification")
@@ -96,7 +97,7 @@ def develop_candidate(
     reviews = []
     for attempt in range(config.search.max_review_repairs + 1):
         feedback = "\nReview to address:\n" + reviews[-1].rationale if reviews else ""
-        run_role(config.agents, "coder", instructions + feedback, worktree.path, timeout=timeout)
+        run_role(config.agents, "coder", brief + instructions + feedback, worktree.path, timeout=timeout)
         revision = worktree.snapshot(revision, f"Autoresearch {candidate_id}, revision {attempt + 1}")
         candidate = Candidate(candidate_id, revision, proposal)
         prompt = (
@@ -108,7 +109,7 @@ def develop_candidate(
             "(specific findings).\nProposal:\n" + task + "\nPapers:\n" + evidence
             + "\nCumulative diff:\n" + worktree.diff(revision)
         )
-        reply = run_role(config.agents, "reviewer", prompt, worktree.path, timeout=timeout)
+        reply = run_role(config.agents, "reviewer", brief + prompt, worktree.path, timeout=timeout)
         worktree.verify(revision)
         review = Review(candidate_id, revision, **_record(reply, "approved rationale"))
         reviews.append(review)

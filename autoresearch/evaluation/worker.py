@@ -121,14 +121,22 @@ def _child():
                 raise ValueError("target or reference does not match the request")
             key = jax.random.PRNGKey(req.seed)
             jax.block_until_ready((case.inputs, key))
+            setup_seconds = 0.0
+            if hasattr(case, "build_sampler"):
+                start = perf_counter()
+                sample = case.build_sampler(key, req.seed)
+                jax.effects_barrier()
+                setup_seconds = perf_counter() - start
+            else:
+                sample = case.sample
             if cfg.timing == "warm":
                 warm_key = jax.random.fold_in(key, 0x5741524D)
-                jax.block_until_ready(case.sample(case.inputs, warm_key))
+                jax.block_until_ready(sample(case.inputs, warm_key))
             jax.effects_barrier()
             start = perf_counter()
-            out = jax.block_until_ready(case.sample(case.inputs, key))
+            out = jax.block_until_ready(sample(case.inputs, key))
             jax.effects_barrier()
-            seconds = perf_counter() - start
+            seconds = setup_seconds + (perf_counter() - start)
             state = out.state
             count = int(state.t)
             if not 0 < count <= len(state.beta):

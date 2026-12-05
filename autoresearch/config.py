@@ -114,6 +114,7 @@ class CampaignConfig:
     evaluation: Evaluation
     gaussian_json: str
     sampler_json: str
+    prompt: str = ""
 
     @property
     def digest(self) -> str:
@@ -121,6 +122,8 @@ class CampaignConfig:
         # Locations are operational; the paper contents identify the inputs.
         del record["results_dir"]
         record["literature"] = [digest for _, digest in self.literature]
+        if not self.prompt:
+            del record["prompt"]  # Keep old campaign identities stable.
         return fingerprint(record)
 
 
@@ -133,7 +136,14 @@ def load_config(path: str | Path) -> CampaignConfig:
     _keys(data, "config", "experiment agents search evaluation quality gaussian sampler")
     exp = data["experiment"]
     _keys(exp, "experiment",
-          "device timing results_dir literature target_seed reference_seed sampler_seeds")
+          "device timing results_dir literature target_seed reference_seed sampler_seeds"
+          + (" prompt" if "prompt" in exp else ""))
+    brief = ""
+    if "prompt" in exp:
+        _text(exp["prompt"], "prompt path")
+        brief = (path.parent / exp["prompt"]).read_text(encoding="utf-8-sig")
+        if not brief.strip():
+            raise ValueError("empty research prompt")
     if exp["device"] not in ("cpu", "gpu") or exp["timing"] not in ("cold", "warm"):
         raise ValueError("device must be cpu/gpu and timing must be cold/warm")
     _text(exp["results_dir"], "results_dir")
@@ -195,7 +205,7 @@ def load_config(path: str | Path) -> CampaignConfig:
 
     return CampaignConfig(
         device=exp["device"], timing=exp["timing"], results_dir=results,
-        literature=tuple(literature), target_seed=exp["target_seed"],
+        prompt=brief, literature=tuple(literature), target_seed=exp["target_seed"],
         reference_seed=exp["reference_seed"], sampler_seeds=tuple(seeds),
         agents=roles, search=SearchBudget(**search),
         evaluation=Evaluation(**evaluation, quality=tuple(limits)),
