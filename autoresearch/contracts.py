@@ -49,12 +49,15 @@ class Proposal:
     smc_justification: str
     expected_saving: str
     falsification: str
+    method_family: str | None = None
 
     def __post_init__(self):
         for name in ("parent_id", "mechanism", "smc_justification", "expected_saving", "falsification"):
             _text(getattr(self, name), name)
         if not isinstance(self.sources, tuple) or not self.sources:
             raise ValueError("a proposal requires a tuple of source citations")
+        if self.method_family is not None:
+            _text(self.method_family, "method_family")
         for source in self.sources:
             _text(source, "source")
 
@@ -80,6 +83,7 @@ class Review:
     revision: str
     approved: bool
     rationale: str
+    method_family: str | None = None
 
     def __post_init__(self):
         _text(self.candidate_id, "candidate_id")
@@ -87,6 +91,8 @@ class Review:
         if type(self.approved) is not bool:
             raise ValueError("approved must be boolean")
         _text(self.rationale, "rationale")
+        if self.method_family is not None:
+            _text(self.method_family, "method_family")
 
     def approves(self, candidate: Candidate) -> bool:
         return self.approved and (self.candidate_id, self.revision) == (

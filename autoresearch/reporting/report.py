@@ -29,6 +29,14 @@ def _panel(title, content):
     return f"<details><summary>{escape(title)}</summary>{content}</details>"
 
 
+def _family_label(verified=None, proposed=None):
+    if verified:
+        return verified
+    if isinstance(proposed, str) and proposed.strip():
+        return f"{proposed} (unverified)"
+    return "—"
+
+
 def write_report(cfg, tree, comparisons, failures, incumbent):
     """comparisons[(child, comparator)] contains the evaluator's (rows, decision)."""
     overview, sections = [], []
@@ -77,7 +85,9 @@ def write_report(cfg, tree, comparisons, failures, incumbent):
                                           [[r.metric, r.paired_runs, *map(_fmt, (r.candidate_value,
                                             r.comparator_value, r.effect, r.lower_bound, r.upper_bound,
                                             r.p_value))] for r in rows])))
-        overview.append([name, parent or "—", f"{len(seconds)}/{len(cfg.sampler_seeds)}",
+        family = _family_label(reviews[-1].method_family if reviews else None,
+                               node.proposal.method_family if node.proposal else None)
+        overview.append([name, parent or "—", family, f"{len(seconds)}/{len(cfg.sampler_seeds)}",
                          _fmt(fmean(seconds) if seconds else None), speed.get(parent,"—"),
                          speed.get(root,"—"), *worst,
                          *[_fmt(fmean(m[k] for m in completed) if completed else None)
@@ -94,12 +104,21 @@ def write_report(cfg, tree, comparisons, failures, incumbent):
         sections.append(_panel("Scheduled seeds", _table(["Seed", "Status", "Sampling seconds",
             "Mean errors", "Second-moment errors", "Mode error (pp)", "Sliced W₂", "Detail"], seed_rows)))
     for name, entry in failures.items():
-        overview.append([name, entry["parent"], "—", *(["—"]*7), "Development failed"])
+        proposal_path = cfg.results_dir / name / "proposal.json"
+        proposed = None
+        if proposal_path.is_file():
+            try:
+                proposal = json.loads(proposal_path.read_text(encoding="utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                proposal = None
+            if isinstance(proposal, dict):
+                proposed = proposal.get("method_family")
+        overview.append([name, entry["parent"], _family_label(proposed=proposed), "—", *(["—"]*7), "Development failed"])
         sections.append(_panel(name + " · development failed", "<p>"+escape(entry["error"])+"</p>"))
     limits = {q.metric: q.absolute_limit for q in cfg.evaluation.quality}
     content = ["<h1>Mathematical campaign report</h1><p>Accepted parent: <b>",
                escape(incumbent), "</b> · ", escape(cfg.device), " · ", escape(cfg.timing),
-               " timing</p>", _table(["Candidate","Parent","Completed / configured","Mean seconds",
+               " timing</p>", _table(["Candidate","Parent","Method family","Completed / configured","Mean seconds",
                "Speedup vs parent","Speedup vs baseline","Worst mean RMSE","Worst second-moment RMSE",
                "Mode error (pp)","Sliced W₂","Parent verdict"], overview),
                "<h2>Evaluation protocol</h2><p>Parent comparisons determine promotion. Quality uses "

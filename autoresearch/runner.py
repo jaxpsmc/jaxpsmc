@@ -108,6 +108,7 @@ def _search(cfg, tree, config_path, core, examples, manifest, agent_timeout, wor
 
         serial = 0
         while serial < cfg.search.max_candidates:
+            group_history = json.dumps(history, allow_nan=False)
             eligible = []
             for _ in range(min(cfg.search.children_per_parent, cfg.search.max_candidates - serial)):
                 serial += 1
@@ -127,7 +128,7 @@ def _search(cfg, tree, config_path, core, examples, manifest, agent_timeout, wor
                     wt = Worktree.create(core, workspace, parent.revision)
                     try:
                         node, reviews = develop_candidate(cfg, parent, name, wt,
-                            history=json.dumps(history, allow_nan=False), timeout=agent_timeout)
+                            history=group_history, timeout=agent_timeout)
                     except (ValueError, RuntimeError, OSError, TypeError, subprocess.SubprocessError) as exc:
                         failure = dict(candidate=name, parent=parent.candidate_id,
                                        error=f"{type(exc).__name__}: {exc}", worktree=str(wt.path))

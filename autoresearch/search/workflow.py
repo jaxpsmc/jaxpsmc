@@ -45,6 +45,8 @@ def _record(reply: str, keys: str) -> dict:
     record = json.loads(reply, object_pairs_hook=unique)
     if not isinstance(record, dict) or set(record) != set(keys.split()):
         raise ValueError(f"agent response must be one JSON object with fields {keys}")
+    if record["method_family"] is None:
+        raise ValueError("method_family must be a nonempty string")
     return record
 
 
@@ -75,13 +77,14 @@ def develop_candidate(
         "expected sampling-time saving including fitting cost, and a falsifiable prediction. "
         "Parameter tuning alone is out of scope. Identify the affected code in mechanism. "
         "Support the argument with identifiable paper sections or equations. Flag missing "
-        "evidence instead of inventing it. Return only JSON with keys mechanism, sources "
+        "evidence instead of inventing it. Give the proposed mechanism a short descriptive "
+        "method_family label. Return only JSON with keys method_family, mechanism, sources "
         "(array of citations), smc_justification, expected_saving, falsification.\n"
     )
     reply = run_role(config.agents, "planner", brief + prompt + context + "\nPapers:\n" + evidence,
                      worktree.path, timeout=timeout)
     worktree.verify(parent.revision)
-    record = _record(reply, "mechanism sources smc_justification expected_saving falsification")
+    record = _record(reply, "method_family mechanism sources smc_justification expected_saving falsification")
     if not isinstance(record["sources"], list):
         raise ValueError("planner sources must be a JSON array")
     record["sources"] = tuple(record["sources"])
@@ -105,13 +108,15 @@ def develop_candidate(
             "Check the scientific justification against the papers, SMC corrections, JAX "
             "tracing and CPU/GPU compatibility. Check that the benchmark is unchanged. "
             "Distinguish verified properties from untested assumptions. Request a repair for "
-            "a correctness defect. Return only JSON with approved (boolean) and rationale "
+            "a correctness defect. Verify the proposed method_family against the cumulative diff "
+            "and correct the label if needed. Return only JSON with method_family (short label), "
+            "approved (boolean) and rationale "
             "(specific findings).\nProposal:\n" + task + "\nPapers:\n" + evidence
             + "\nCumulative diff:\n" + worktree.diff(revision)
         )
         reply = run_role(config.agents, "reviewer", brief + prompt, worktree.path, timeout=timeout)
         worktree.verify(revision)
-        review = Review(candidate_id, revision, **_record(reply, "approved rationale"))
+        review = Review(candidate_id, revision, **_record(reply, "approved rationale method_family"))
         reviews.append(review)
         if review.approves(candidate):
             break
