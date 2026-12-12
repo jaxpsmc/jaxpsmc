@@ -83,7 +83,7 @@ def test_load_resolves_paths_and_canonicalizes_options(
     assert cfg.gaussian_json == '{"a":[1,3],"z":2}'
     assert cfg.sampler_json == '{"nested":{"a":0,"z":true}}'
     with pytest.raises(FrozenInstanceError):
-        setattr(cfg, "timing", "cold")
+        cfg.timing = "cold"
 
 
 def test_digest_binds_contents_and_options_but_allows_relocation(config_file):

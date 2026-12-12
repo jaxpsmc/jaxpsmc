@@ -102,7 +102,7 @@ def parse_report(path):
     assert html.startswith("<!doctype html>")
     assert html.endswith("</main></html>")
     # Parse only the main fragment produced locally from controlled fixtures.
-    return ElementTree.fromstring(  # noqa: S314
+    return ElementTree.fromstring(
         "<main>" + html.split("<main>", 1)[1].removesuffix("</html>")
     )
 

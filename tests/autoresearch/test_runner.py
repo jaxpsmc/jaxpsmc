@@ -1,13 +1,9 @@
-"""Campaign orchestration tests with local Git and controlled worker boundaries."""
+"""Campaign orchestration tests with controlled worker and agent boundaries."""
 
 import json
-import shutil
 import sqlite3
-import subprocess
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
-from zipfile import ZipFile
 
 import pytest
 
@@ -80,7 +76,6 @@ def campaign(tmp_path, monkeypatch):
         tree=tree,
         events=[],
         reports=[],
-        snapshots=[],
         histories={},
         statuses={},
         disapproved=set(),
@@ -182,12 +177,6 @@ def campaign(tmp_path, monkeypatch):
         state.reports.append((parent, dict(comparisons), dict(failures)))
         return cfg.results_dir / "index.html"
 
-    def snapshot(folder, core, revision, examples, examples_revision, *, partial=False):
-        assert examples == tmp_path / "examples"
-        assert examples_revision == EXAMPLES
-        state.snapshots.append((folder.name, core, revision, partial))
-        (folder / "source").mkdir(exist_ok=True)
-
     monkeypatch.setattr(runner, "load_config", lambda _: cfg)
     monkeypatch.setattr(runner, "_checkout", checkout)
     monkeypatch.setattr(runner, "ResearchTree", open_tree)
@@ -197,7 +186,6 @@ def campaign(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "read_metrics", read_metrics)
     monkeypatch.setattr(runner, "compare", compare)
     monkeypatch.setattr(runner, "write_report", report)
-    monkeypatch.setattr(runner, "_source_snapshot", snapshot)
 
     def run(**overrides):
         options = dict(
@@ -266,7 +254,6 @@ def test_rejected_review_skips_worker_and_comparison(campaign):
         "baseline"
     ] * 3
     assert campaign.tree.decisions == {}
-    assert [item[0] for item in campaign.snapshots] == ["candidate_001"]
     assert campaign.reports[-1][0] == "baseline"
 
 
@@ -369,137 +356,37 @@ def test_controller_lock_blocks_concurrent_controller_and_releases(campaign):
     assert campaign.run() == root / "index.html"
 
 
-def test_development_failure_persists_partial_snapshot_and_replays(
-    campaign, monkeypatch
-):
+def test_development_failure_is_recorded_and_replayed(campaign):
     campaign.failure = "candidate_001"
-    calls = []
-
-    def head(command, *, text):
-        calls.append(command)
-        assert text and command[-2:] == ["rev-parse", "HEAD"]
-        return BASE + "\n"
-
-    monkeypatch.setattr(runner.subprocess, "check_output", head)
     campaign.run()
-    path = campaign.cfg.results_dir / campaign.failure / "development_failure.json"
-    failure = json.loads(path.read_text(encoding="utf-8"))
-    assert failure["parent"] == "baseline"
-    assert failure["error"] == "RuntimeError: planner failed"
-    assert campaign.snapshots[0] == (
-        campaign.failure,
-        Path(failure["worktree"]),
-        BASE,
-        True,
-    )
+    root = campaign.cfg.results_dir
+    path = root / campaign.failure / "development_failure.json"
+    failure = {
+        "candidate": campaign.failure,
+        "parent": "baseline",
+        "error": "RuntimeError: planner failed",
+        "worktree": str(root.parent / "worktrees" / BASE),
+    }
+    assert json.loads(path.read_text(encoding="utf-8")) == failure
+    assert campaign.failure not in campaign.tree.nodes
+    assert not any(event[:2] == ("run", campaign.failure) for event in campaign.events)
     assert campaign.reports[-1][2] == {campaign.failure: failure}
-    assert [item["candidate"] for item in campaign.histories["candidate_003"]] == [
+    history = campaign.histories["candidate_003"]
+    assert [item["candidate"] for item in history] == [
         "baseline",
         "candidate_001",
         "candidate_002",
     ]
+    assert history[1] == failure
 
     campaign.events.clear()
     campaign.run()
-    assert len(calls) == 1
     assert not any(event[0] in {"run", "develop"} for event in campaign.events)
     assert campaign.reports[-1][2] == {campaign.failure: failure}
-
-    (path.parent / "source").rmdir()
-    campaign.run()
-    assert len(calls) == 2
-    assert (path.parent / "source").is_dir()
 
     path.write_text(json.dumps({**failure, "parent": "wrong-parent"}), encoding="utf-8")
     with pytest.raises(ValueError, match="inconsistent development failure"):
         campaign.run()
-
-
-def git(repo, *args):
-    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
-
-
-@pytest.fixture
-def repos(tmp_path):
-    if shutil.which("git") is None:
-        pytest.skip("Git is required for archive integration tests")
-    roots = [tmp_path / name for name in ("core", "examples")]
-    for repo in roots:
-        repo.mkdir()
-        git(repo, "init", "-q")
-        git(repo, "config", "user.name", "Test Author")
-        git(repo, "config", "user.email", "test@example.invalid")
-        git(repo, "config", "commit.gpgsign", "false")
-        git(repo, "config", "core.autocrlf", "false")
-        (repo / ".gitignore").write_bytes(b"ignored.txt\n")
-        (repo / "data.txt").write_bytes(repo.name.encode())
-        (repo / "removed.txt").write_bytes(b"committed")
-        git(repo, "add", ".")
-        git(repo, "commit", "-qm", "fixture")
-    return roots
-
-
-@pytest.mark.parametrize("partial", [False, True])
-def test_source_snapshot_archives_exact_sources_and_preserves_index(
-    tmp_path, repos, partial
-):
-    core, examples = repos
-    revision, examples_revision = (git(repo, "rev-parse", "HEAD") for repo in repos)
-    (core / "data.txt").write_bytes(b"staged")
-    git(core, "add", "data.txt")
-    (core / "data.txt").write_bytes(b"unstaged")
-    (core / "removed.txt").unlink()
-    (core / "added.txt").write_bytes(b"new")
-    (core / "ignored.txt").write_bytes(b"ignored")
-    (examples / "data.txt").write_bytes(b"dirty examples")
-    staged = git(core, "diff", "--cached")
-    status = git(core, "status", "--porcelain")
-    runner._source_snapshot(
-        tmp_path, core, revision, examples, examples_revision, partial=partial
-    )
-    source = tmp_path / "source"
-    manifest = json.loads((source / "versions.json").read_text(encoding="utf-8"))
-    assert manifest["partial"] is partial
-    assert manifest["core_revision"] == revision
-    assert manifest["examples_revision"] == examples_revision
-    expected_snapshot = git(core, "cat-file", "-t", manifest["core_snapshot"])
-    assert expected_snapshot == ("tree" if partial else "commit")
-    with ZipFile(source / "jaxpsmc.zip") as archive:
-        assert archive.read("jaxpsmc/data.txt") == (b"unstaged" if partial else b"core")
-        assert ("jaxpsmc/removed.txt" in archive.namelist()) is not partial
-        assert ("jaxpsmc/added.txt" in archive.namelist()) is partial
-        assert "jaxpsmc/ignored.txt" not in archive.namelist()
-    with ZipFile(source / "jaxpsmc-sampling-examples.zip") as archive:
-        assert archive.read("jaxpsmc-sampling-examples/data.txt") == b"examples"
-    assert git(core, "diff", "--cached") == staged
-    assert git(core, "status", "--porcelain") == status
-    assert git(core, "rev-parse", "HEAD") == revision
-
-    (core / "data.txt").write_bytes(b"later edit")
-    runner._source_snapshot(
-        tmp_path, core, revision, examples, examples_revision, partial=partial
-    )
-    assert (
-        json.loads((source / "versions.json").read_text(encoding="utf-8")) == manifest
-    )
-    with pytest.raises(ValueError, match="inconsistent source snapshot"):
-        runner._source_snapshot(
-            tmp_path, core, revision, examples, examples_revision, partial=not partial
-        )
-    (source / "jaxpsmc.zip").unlink()
-    with pytest.raises(ValueError, match="inconsistent source snapshot"):
-        runner._source_snapshot(
-            tmp_path, core, revision, examples, examples_revision, partial=partial
-        )
-
-
-def test_failed_second_archive_does_not_publish_snapshot(tmp_path, repos):
-    core, examples = repos
-    with pytest.raises(subprocess.CalledProcessError):
-        runner._source_snapshot(
-            tmp_path, core, git(core, "rev-parse", "HEAD"), examples, "0" * 40
-        )
-    assert set(tmp_path.iterdir()) == {core, examples}
 
 
 def test_json_save_replaces_target_and_rejects_nonfinite_values(tmp_path):
