@@ -72,6 +72,7 @@ The difference between `li_pcn` and `dili_pcn`: direction with large particle va
 | `--stratification off --resample mult` | Multinomial resampling draws each ancestor independently with probability equal to its normalized particle weight. |
 | `--stratification off --resample syst` | Systematic resampling draws one random offset and uses it to place equally spaced points along the cumulative weight interval. |
 | `--stratification on` | Likelihood-ordered stratified resampling sorts particles by cached log likelihood, divides the cumulative weight interval into equal-width strata, and draws one independent uniform point in each stratum. |
+| `--stratification off --resample disc` | Low-discrepancy resampling sorts particles by cached log likelihood and uses one shared random offset for all ancestor positions. This balances every likelihood threshold simultaneously across the remaining temperature sequence. |
 
 For any positive increment in inverse temperature, sorting particles by log likelihood also sorts their incremental likelihood factors because
 
@@ -83,6 +84,12 @@ $$
 where $\ell_i$ is the cached log likelihood of particle $i$.
 
 For a fixed weighted particle set, ordering with stratified resampling minimizes the conditional variance of the resampled mean of these factors within the paper’s class of unbiased resampling schemes with independent ancestor draws. Systematic resampling uses a shared offset, so its relative performance and the effect on the final log-evidence estimate remain empirical questions.
+
+The `disc` option turns the shared offset into a dependent randomized-rounding construction. Each output draw keeps the original categorical probability, while the cumulative resampled distribution stays within one count of the target cumulative distribution at every likelihood threshold. This temperature-uniform discrepancy bound is the resampling counterpart of the vector-balancing idea.
+
+### Hardware-aware acceptance rounding
+
+Delayed acceptance can use `dependent_acceptance_mask_jax` to round stage-one acceptance probabilities into a binary mask. One random offset couples the mask decisions, so every proposal keeps its individual acceptance probability while the accepted set stays balanced. Sorting by descending probability groups likely active particles, and a reported padded count gives the block-aligned number of full likelihood evaluations. The construction is JAX-jittable, gradient-free, and works on CPU and GPU.
 
 
 

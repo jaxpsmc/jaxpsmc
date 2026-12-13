@@ -147,6 +147,8 @@ class SamplerTest(chex.TestCase):
         assert int(_resample_code("MULT")) == 0
         assert int(_resample_code("syst")) == 1
         assert int(_resample_code("SYST")) == 1
+        assert int(_resample_code("disc")) == 2
+        assert int(_resample_code("DISCREPANCY")) == 2
 
         with self.assertRaises(ValueError):
             _metric_code("bad")

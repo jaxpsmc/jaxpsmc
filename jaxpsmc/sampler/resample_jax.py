@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from ..discrepancy_jax import discrepancy_resample_indices_jax
 from ..tools_jax import systematic_resample_jax_size
 from .constants_jax import _ECONVERGED, _EVALUEERR
 
@@ -29,6 +30,7 @@ def resample_particles_jax(
     The function draws n_active particles according to their weights.
     With stratification="on", draw independent stratified ancestors in
     cached log-likelihood order. With "off", use method_code.
+    Method code 2 uses likelihood-ordered low-discrepancy resampling.
     After resampling, weights can be reset to a uniform distribution.
 
     Parameters:
@@ -46,6 +48,7 @@ def resample_particles_jax(
         integer code selecting the resampling method.
         0 means multinomial resampling.
         1 means systematic resampling.
+        2 means low-discrepancy resampling in cached log-likelihood order.
     reset_weights:
         if True, reset output weights to uniform values.
         If False, keep the selected input weights.
@@ -76,7 +79,7 @@ def resample_particles_jax(
         Parameters:
         -----------
         args:
-            tuple containing input key and weights.
+            tuple containing input key, weights, and cached log likelihood.
 
         Returns:
         --------
@@ -84,7 +87,7 @@ def resample_particles_jax(
             sampled indices, status code, and output key.
         """
         # unpack inputs and split the random key
-        key_in, weights = args
+        key_in, weights, _logl = args
         key_out, subkey = jax.random.split(key_in)
 
         # validate weights before sampling
@@ -123,21 +126,47 @@ def resample_particles_jax(
         Parameters:
         -----------
         args:
-            tuple containing input key and weights.
+            tuple containing input key, weights, and cached log likelihood.
 
         Returns:
         --------
         tuple:
             sampled indices, status code, and output key.
         """
-        key_in, weights = args
+        key_in, weights, _logl = args
         # idx, status, key_out = systematic_resample_jax(weights, key=key_in, size=n_active)
         idx, status, key_out = systematic_resample_jax_size(
             weights, key=key_in, size=n_active
         )
         return idx.astype(jnp.int32), status.astype(jnp.int32), key_out
 
-    # This switch is static so ordinary runs compile without a sort.
+    def _discrepancy(args):
+        """
+        Performs likelihood-ordered low-discrepancy resampling.
+
+        The construction uses one shared random offset for all ancestor
+        positions. This balances cumulative likelihood thresholds uniformly
+        over the remaining temperature sequence.
+
+        Parameters:
+        -----------
+        args:
+            tuple containing input key, weights, and cached log likelihood.
+
+        Returns:
+        --------
+        tuple:
+            sampled indices, status code, and output key.
+        """
+        key_in, weights, logl = args
+        return discrepancy_resample_indices_jax(
+            weights,
+            key=key_in,
+            n_active=n_active,
+            log_likelihood=logl,
+        )
+
+    # The stratification branch is selected at trace time.
     if stratification == "on":
         logl = jnp.asarray(current_particles["logl"])
         order = jnp.argsort(logl, stable=True)
@@ -163,8 +192,11 @@ def resample_particles_jax(
         )
         status = jnp.where(valid, _ECONVERGED, _EVALUEERR)
     elif stratification == "off":
+        logl = jnp.asarray(current_particles["logl"])
         idx, status, key_out = lax.switch(
-            method_code.astype(jnp.int32), (_multinomial, _systematic), (key, w)
+            method_code.astype(jnp.int32),
+            (_multinomial, _systematic, _discrepancy),
+            (key, w, logl),
         )
     else:
         raise ValueError("stratification must be 'on' or 'off'")

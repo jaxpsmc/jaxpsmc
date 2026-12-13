@@ -364,6 +364,7 @@ def _resample_code(resample: str) -> jnp.int32:
         resampling method name.
         Use "mult" for multinomial resampling.
         Use "syst" for systematic resampling.
+        Use "disc" for low-discrepancy likelihood-ordered resampling.
 
     Returns:
     --------
@@ -373,7 +374,7 @@ def _resample_code(resample: str) -> jnp.int32:
     Raises:
     -------
     ValueError:
-        raised when the resampling name is not "mult" or "syst".
+        raised when the resampling name is unknown.
     """
     # normalize input string before checking it
     res_l = str(resample).lower()
@@ -383,7 +384,9 @@ def _resample_code(resample: str) -> jnp.int32:
         return jnp.int32(0)
     if res_l == "syst":
         return jnp.int32(1)
-    raise ValueError("resample must be 'mult' or 'syst'.")
+    if res_l in ("disc", "discrepancy", "low_discrepancy"):
+        return jnp.int32(2)
+    raise ValueError("resample must be 'mult', 'syst', or 'disc'.")
 
 
 @dataclass(frozen=True)
@@ -455,7 +458,7 @@ class SamplerConfigJAX:
         Must be "ess" or "uss".
     resample:
         resampling method.
-        Must be "mult" or "syst".
+        Must be "mult", "syst", or "disc".
     transform:
         scaler transform name.
         Expected values depend on scaler_jax.
